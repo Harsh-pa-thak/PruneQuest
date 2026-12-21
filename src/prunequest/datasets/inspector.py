@@ -209,32 +209,90 @@ class DatasetInspector:
             errors.append(str(e))
 
         if inp_col and tgt_col and not errors:
-            # Test partitioning
+            # Test partitioning using the exact requested sizes (no silent clamping).
+            # Bounded single-pass scan: read fixed-size windows starting at a tracked
+            # offset (never re-materialize growing prefixes), retain only valid unique
+            # records, and stop only after a complete window that satisfies capacity or
+            # when the source is exhausted. Processing whole windows preserves
+            # meaningful final_test counts, total_samples and partition fingerprints.
+            # No artificial ceiling, so sufficient valid unique records appearing far
+            # into the source are never falsely rejected.
+            needed = calibration_size + screening_size + dev_size
+            valid_raw_records: List[Dict[str, Any]] = []
+            seen_hashes = set()
+            # The initial preview (offset 0) is the first window; subsequent windows
+            # start at the cumulative offset so prefixes are never re-materialized.
+            offset = len(sample_rows)
+            source_exhausted = len(sample_rows) < inspection_limit
+
+            def _consume_window(rows: List[Dict[str, Any]], start_index: int) -> int:
+                """Process an entire window of raw records. Returns how many new
+                valid unique records were added (never stops mid-window)."""
+                before = len(valid_raw_records)
+                for abs_index, raw in DatasetPartitioner._iter_valid_unique_rows(
+                    rows, inp_col, tgt_col, seen_hashes=seen_hashes, start_index=start_index
+                ):
+                    record = dict(raw)
+                    if "id" not in record:
+                        record["id"] = str(abs_index)
+                    valid_raw_records.append(record)
+                return len(valid_raw_records) - before
+
             try:
+                # First window: the already-fetched initial preview (processed whole).
+                _consume_window(sample_rows, 0)
+                # Subsequent fixed-size windows, advancing the offset each time.
+                while len(valid_raw_records) < needed and not source_exhausted:
+                    more_rows, total_count, _ = DatasetSourceResolver.read_preview_records(
+                        resolved, limit=inspection_limit, offset=offset
+                    )
+                    if not more_rows:
+                        source_exhausted = True
+                        break
+                    _consume_window(more_rows, offset)
+                    offset += len(more_rows)
+                    if len(more_rows) < inspection_limit:
+                        source_exhausted = True
+                        break
+
                 _, fp = DatasetPartitioner.partition_records(
                     resolved_source=resolved,
-                    raw_records=sample_rows,
+                    raw_records=valid_raw_records,
                     input_col=inp_col,
                     target_col=tgt_col,
                     task_type=task_type.value,
                     scorer=scorer_name,
-                    calibration_size=min(calibration_size, max(len(sample_rows) // 4, 1)),
-                    screening_size=min(screening_size, max(len(sample_rows) // 8, 1)),
-                    dev_size=min(dev_size, max(len(sample_rows) // 2, 1)),
+                    calibration_size=calibration_size,
+                    screening_size=screening_size,
+                    dev_size=dev_size,
                     seed=seed,
                 )
                 partition_counts = fp.partition_counts
                 fingerprint_dict = fp.to_dict()
-                if len(sample_rows) == inspection_limit and total_count is not None and total_count > len(sample_rows):
-                    warnings.append(
-                        f"Sampled split counts: based on {len(sample_rows):,} inspected rows, not the full dataset."
-                    )
-                elif total_count is None and len(sample_rows) == inspection_limit:
-                    warnings.append(
-                        f"Split counts cover {len(sample_rows):,} inspected rows; total row count is unknown."
-                    )
+            except BenchmarkError as e:
+                errors.append(f"Partition validation failed: {e}")
             except Exception as e:
                 errors.append(f"Partition validation failed: {e}")
+
+            if partition_counts:
+                scan_not_exhausted = not source_exhausted
+                if (
+                    offset >= inspection_limit
+                    and total_count is not None
+                    and total_count > offset
+                    and scan_not_exhausted
+                ):
+                    warnings.append(
+                        f"Sampled split counts: based on {offset:,} inspected rows, not the full dataset."
+                    )
+                elif (
+                    total_count is None
+                    and offset >= inspection_limit
+                    and scan_not_exhausted
+                ):
+                    warnings.append(
+                        f"Split counts cover {offset:,} inspected rows; total row count is unknown."
+                    )
 
         is_valid = len(errors) == 0
 

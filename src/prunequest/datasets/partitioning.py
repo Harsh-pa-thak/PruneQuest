@@ -4,7 +4,7 @@ Deterministic, Disjoint Dataset Partitioning & Leakage Prevention for PruneQuest
 
 import hashlib
 import random
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional, Tuple
 from prunequest.exceptions import BenchmarkError
 from prunequest.benchmarks.base import BenchmarkSample
 from prunequest.datasets.models import DatasetFingerprint, ResolvedDatasetSource
@@ -33,32 +33,11 @@ class DatasetPartitioner:
         """
         Partitions records into disjoint sets and computes dataset fingerprint.
         """
-        # Validate required columns and filter malformed records
-        valid_samples: List[BenchmarkSample] = []
-        seen_hashes = set()
-        duplicates_count = 0
-
-        for idx, r in enumerate(raw_records):
-            if input_col not in r or target_col not in r:
-                raise BenchmarkError(
-                    f"Sample at index {idx} is missing required field '{input_col}' or '{target_col}'."
-                )
-            val_in = str(r[input_col]).strip() if r[input_col] is not None else ""
-            val_tgt = str(r[target_col]).strip() if r[target_col] is not None else ""
-            if not val_in or not val_tgt:
-                continue
-
-            # Duplicate check
-            norm_content = f"{val_in.lower()} ||| {val_tgt.lower()}"
-            content_hash = hashlib.md5(norm_content.encode("utf-8")).hexdigest()
-            if content_hash in seen_hashes:
-                duplicates_count += 1
-                continue
-            seen_hashes.add(content_hash)
-
-            sample_id = str(r.get("id", idx))
-            valid_samples.append(BenchmarkSample(id=sample_id, question=val_in, gold_answer=val_tgt))
-
+        # Validate required columns and filter malformed records, reusing the
+        # shared normalization/deduplication semantics.
+        valid_samples = list(
+            cls._iter_valid_unique(raw_records, input_col, target_col)
+        )
         total_valid = len(valid_samples)
         needed = calibration_size + screening_size + dev_size
 
@@ -121,6 +100,78 @@ class DatasetPartitioner:
         return partitions, fingerprint
 
     @classmethod
+    def _iter_valid_unique_rows(
+        cls,
+        raw_records: List[Dict[str, Any]],
+        input_col: str,
+        target_col: str,
+        seen_hashes: Optional[set] = None,
+        start_index: int = 0,
+    ):
+        """Yield (absolute_index, valid_unique_raw_record) reusing partition normalization/dedup
+        semantics.
+
+        Missing scalars (None, NaN, pandas NA, NaT) are skipped. Valid falsy
+        values such as 0, False and the literal string "nan" are preserved.
+        Missing required column keys raise BenchmarkError (original behavior).
+        """
+        from prunequest.datasets.resolver import is_missing_scalar
+
+        if seen_hashes is None:
+            seen_hashes = set()
+        for offset, r in enumerate(raw_records):
+            idx = start_index + offset
+            if input_col not in r or target_col not in r:
+                raise BenchmarkError(
+                    f"Sample at index {idx} is missing required field '{input_col}' or '{target_col}'."
+                )
+            val_in = r[input_col]
+            val_tgt = r[target_col]
+            if is_missing_scalar(val_in) or is_missing_scalar(val_tgt):
+                continue
+            val_in = str(val_in).strip()
+            val_tgt = str(val_tgt).strip()
+            if not val_in or not val_tgt:
+                continue
+
+            norm_content = f"{val_in.lower()} ||| {val_tgt.lower()}"
+            content_hash = hashlib.md5(norm_content.encode("utf-8")).hexdigest()
+            if content_hash in seen_hashes:
+                continue
+            seen_hashes.add(content_hash)
+
+            yield idx, r
+
+    @classmethod
+    def _iter_valid_unique(
+        cls,
+        raw_records: List[Dict[str, Any]],
+        input_col: str,
+        target_col: str,
+        seen_hashes: Optional[set] = None,
+    ):
+        """Yield valid unique BenchmarkSamples reusing partition normalization/dedup semantics.
+
+        Missing scalars (None, NaN, pandas NA, NaT) are skipped. Valid falsy
+        values such as 0, False and the literal string "nan" are preserved.
+        Missing required column keys raise BenchmarkError (original behavior).
+        """
+        for idx, r in cls._iter_valid_unique_rows(
+            raw_records, input_col, target_col, seen_hashes=seen_hashes
+        ):
+            val_in = str(r[input_col]).strip()
+            val_tgt = str(r[target_col]).strip()
+            sample_id = str(r.get("id", idx))
+            yield BenchmarkSample(id=sample_id, question=val_in, gold_answer=val_tgt)
+
+    @classmethod
+    def count_valid_unique_samples(
+        cls, raw_records: List[Dict[str, Any]], input_col: str, target_col: str
+    ) -> int:
+        """Count valid unique samples using the same normalization/dedup logic as partitioning."""
+        return sum(1 for _ in cls._iter_valid_unique_rows(raw_records, input_col, target_col))
+
+    @classmethod
     def verify_fingerprint_match(
         cls,
         existing_fp: Dict[str, Any],
@@ -128,11 +179,12 @@ class DatasetPartitioner:
     ) -> Tuple[bool, List[str]]:
         """
         Verifies that an experiment being resumed uses the exact same dataset provenance.
+        Safe for missing or None hashes without changing mismatch semantics.
         """
         mismatches = []
         if existing_fp.get("source_hash") != current_fp.source_hash:
             mismatches.append(
-                f"Dataset content hash mismatch: original={existing_fp.get('source_hash')[:12]}..., current={current_fp.source_hash[:12]}..."
+                f"Dataset content hash mismatch: original={(existing_fp.get('source_hash') or '')[:12]}..., current={(current_fp.source_hash or '')[:12]}..."
             )
         if existing_fp.get("input_column") != current_fp.input_column:
             mismatches.append(f"Input column mismatch: original={existing_fp.get('input_column')}, current={current_fp.input_column}")

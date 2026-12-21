@@ -113,5 +113,5 @@ def test_validation_labels_sampled_split_counts(client, tmp_path, row_count, exp
     assert response.status_code == 200
     result = response.json()
     assert result["valid"]
-    assert result["summary"]["partition_counts"]["dev"] == 500
+    assert result["summary"]["partition_counts"]["dev"] == 512
     assert [warning for warning in result["warnings"] if warning.startswith("Sampled split counts:")] == expected_warnings

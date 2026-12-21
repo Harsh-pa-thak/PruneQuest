@@ -87,11 +87,13 @@ def test_benchmarks_and_dataset_endpoints():
         prev_data = prev_res.json()
         assert len(prev_data["samples"]) == 2
 
-        # Validate
+        # Validate: 4 rows cannot satisfy default partitions (128+64+512=704).
+        # Silent partition-size clamping was removed (issue #106), so this is
+        # correctly rejected rather than a false positive.
         val_res = client.post("/api/v1/datasets/validate", json={"source": jsonl_path})
         assert val_res.status_code == 200
         val_data = val_res.json()
-        assert val_data["valid"] is True
+        assert val_data["valid"] is False
 
 
 def test_optimization_preflight():
