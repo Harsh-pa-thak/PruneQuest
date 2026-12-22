@@ -369,8 +369,7 @@ def test_same_seed_reproducibility_across_instances(tmp_path):
 def test_seeded_shuffle_preserves_question_answer_association(tmp_path):
     """Question, answer, metadata stay associated with correct shuffled ID."""
     data = [
-        {"question": f"Q{i}", "answer": f"A{i}", "choices": [f"opt{i}a", f"opt{i}b", f"opt{i}c"]}
-        for i in range(20)
+        {"question": f"Q{i}", "answer": f"A{i}", "choices": [f"opt{i}a", f"opt{i}b", f"opt{i}c"]} for i in range(20)
     ]
     path = tmp_path / "data.json"
     path.write_text(json.dumps(data))
@@ -465,3 +464,255 @@ def test_seeded_shuffle_smoke_and_full_partitions(tmp_path):
     all_ids = [s.id for s in partitions["full"]]
     expected_all = _reference_shuffle([str(i) for i in range(100)], 42)
     assert all_ids == expected_all
+
+
+# ===== Cache Behavior Regression Tests =====
+
+
+def _make_bench_json(tmp_path, seed=42):
+    data = [{"question": f"Q{i}", "answer": f"A{i}"} for i in range(100)]
+    path = tmp_path / "data.json"
+    path.write_text(json.dumps(data))
+    return _make_benchmark("json", str(path), seed=seed)
+
+
+def test_cache_parameterless_returns_active_partitions(tmp_path):
+    """Parameterless load_data() returns active cached partitions."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    p1 = bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+    p2 = bench.load_data()  # parameterless
+    assert len(p2["calibration"]) == 10
+    assert len(p2["screening"]) == 5
+    assert len(p2["dev"]) == 10
+    assert p1["calibration"] is p2["calibration"]
+
+
+def test_cache_invalidated_on_calibration_size_change(tmp_path):
+    """Explicit load_data() with different calibration_size invalidates cache."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+    p2 = bench.load_data(calibration_size=20, screening_size=5, dev_size=10)
+    assert len(p2["calibration"]) == 20
+
+
+def test_cache_invalidated_on_screening_size_change(tmp_path):
+    """Explicit load_data() with different screening_size invalidates cache."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+    p2 = bench.load_data(calibration_size=10, screening_size=10, dev_size=10)
+    assert len(p2["screening"]) == 10
+
+
+def test_cache_invalidated_on_dev_size_change(tmp_path):
+    """Explicit load_data() with different dev_size invalidates cache."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+    p2 = bench.load_data(calibration_size=10, screening_size=5, dev_size=20)
+    assert len(p2["dev"]) == 20
+
+
+def test_cache_invalidated_on_smoke_size_change(tmp_path):
+    """Explicit load_data() with different smoke_size invalidates cache."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    bench.load_data(calibration_size=10, screening_size=5, dev_size=20, smoke_size=5)
+    p2 = bench.load_data(calibration_size=10, screening_size=5, dev_size=20, smoke_size=15)
+    assert len(p2["smoke"]) == 15
+
+
+def test_cache_preserved_on_identical_request(tmp_path):
+    """Identical explicit load_data() calls preserve cache (same object)."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    p1 = bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+    p2 = bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+    assert p1["calibration"] is p2["calibration"]
+
+
+def test_cache_equivalent_resolved_sizes_reuse_cache(tmp_path):
+    """Explicit smoke_size=16 and omitted (default 16) produce same cache key and reuse cache."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    # First load with explicit smoke_size=16
+    p1 = bench.load_data(calibration_size=10, screening_size=5, dev_size=20, smoke_size=16)
+    # Second load with omitted smoke_size (defaults to 16) - same resolved sizes
+    p2 = bench.load_data(calibration_size=10, screening_size=5, dev_size=20)
+    # Should reuse cache (same object) because resolved cache key is identical
+    assert p1["calibration"] is p2["calibration"]
+    assert p1["smoke"] is p2["smoke"]
+    assert len(p1["smoke"]) == 16
+    assert len(p2["smoke"]) == 16
+
+
+def test_cache_smoke_only_change_from_nondefault_to_16(tmp_path):
+    """Smoke size change from non-default to explicit 16 with configured partition sizes."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    # Configure partition sizes
+    bench.configure_partitions(calibration_samples=10, screening_samples=5, acceptance_samples=20)
+    # Load with smoke_size=7 (explicit)
+    p1 = bench.load_data(smoke_size=7)
+    assert len(p1["smoke"]) == 7
+    assert p1["calibration"] is not None
+
+    # Load with smoke_size=16 (explicit) - different smoke size should trigger reload
+    p2 = bench.load_data(smoke_size=16)
+    assert len(p2["smoke"]) == 16
+    # Should be different object since smoke_size changed
+    assert p2["smoke"] is not p1["smoke"]
+
+
+def test_configure_partitions_invalidates_cache(tmp_path):
+    """configure_partitions() change invalidates cache."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    bench.configure_partitions(calibration_samples=10, screening_samples=5, acceptance_samples=10)
+    p1 = bench.load_data()
+    assert len(p1["calibration"]) == 10
+
+    bench.configure_partitions(calibration_samples=20, screening_samples=10, acceptance_samples=20)
+    p2 = bench.load_data()
+    assert len(p2["calibration"]) == 20
+
+
+def test_partial_argument_resolution_uses_configured_defaults(tmp_path):
+    """Partial load_data() arguments: configured values take precedence over explicit args."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    bench.configure_partitions(calibration_samples=30, screening_samples=15, acceptance_samples=30)
+    # Explicit calibration_size is ignored when configure_partitions already set it
+    p = bench.load_data(calibration_size=40)
+    assert len(p["calibration"]) == 30  # from configure_partitions (takes precedence)
+    assert len(p["screening"]) == 15  # from configure_partitions
+    assert len(p["dev"]) == 30  # from configure_partitions
+
+
+def test_cache_multi_split_hf_invalidated_on_size_change(tmp_path):
+    """Multi-split HF cache invalidated on size change."""
+
+    class MockDatasetDict:
+        def __init__(self):
+            self.train = [{"question": f"Q{i}", "answer": f"A{i}"} for i in range(100)]
+            self.validation = [{"question": f"V{i}", "answer": f"VA{i}"} for i in range(50)]
+            self.test = [{"question": f"T{i}", "answer": f"TA{i}"} for i in range(30)]
+
+        def keys(self):
+            return ["train", "validation", "test"]
+
+        def __getitem__(self, key):
+            return getattr(self, key)
+
+    mock_ds = MockDatasetDict()
+    spec = BenchmarkSpec(
+        name="test_hf_multisplit_cache",
+        dataset={
+            "source": "huggingface",
+            "path": "dummy",
+            "fields": {"input": "question", "target": "answer"},
+            "split_mapping": {"calibration": "train", "dev": "validation", "smoke": "validation", "final_test": "test"},
+        },
+        task={"type": "generation"},
+        scoring={"metric": "exact_match"},
+        optimization={"metric": "exact_match", "retention": 0.99},
+    )
+
+    with patch("datasets.load_dataset", return_value=mock_ds):
+        bench = NativeBenchmark(spec, seed=42)
+        p1 = bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+        assert len(p1["calibration"]) == 10
+
+        # Different calibration_size should trigger reload
+        p2 = bench.load_data(calibration_size=20, screening_size=5, dev_size=10)
+        assert len(p2["calibration"]) == 20
+
+
+def test_failed_reload_preserves_previous_cache(tmp_path):
+    """Failed reload (error) on same benchmark preserves previous valid cache state."""
+    from prunequest.exceptions import BenchmarkError
+
+    bench = _make_bench_json(tmp_path, seed=42)
+    p1 = bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+    assert len(p1["calibration"]) == 10
+    original_calib = p1["calibration"]
+
+    # Request sizes that would fail (insufficient data for disjoint partitions)
+    # Need calibration + screening > total_samples (100)
+    with pytest.raises(BenchmarkError, match="Insufficient data in dataset for disjoint partitions"):
+        bench.load_data(calibration_size=60, screening_size=50, dev_size=10)
+
+    # Parameterless call should return original cached object
+    p_paramless = bench.load_data()
+    assert p_paramless["calibration"] is original_calib
+    assert len(p_paramless["calibration"]) == 10
+
+    # Original explicit request should also return original cached object
+    p_explicit = bench.load_data(calibration_size=10, screening_size=5, dev_size=10)
+    assert p_explicit["calibration"] is original_calib
+
+
+def test_evaluate_uses_active_cached_partitions(tmp_path):
+    """evaluate() calls parameterless load_data() and uses active cached partitions."""
+    from unittest.mock import MagicMock
+
+    bench = _make_bench_json(tmp_path, seed=42)
+    # Load with explicit sizes
+    p1 = bench.load_data(calibration_size=10, screening_size=5, dev_size=20)
+    assert len(p1["dev"]) == 20
+    cached_dev_ids = [s.id for s in p1["dev"]]
+
+    # evaluate() calls load_data() without parameters
+    mock_model = MagicMock()
+    mock_tok = MagicMock()
+    mock_model.eval.return_value = mock_model
+    mock_model.generate.return_value = None
+    mock_tok.decode.return_value = "test"
+
+    with patch("prunequest.benchmarks.spec.batched_generate_texts", return_value=[("test", 5, 0.1)]):
+        result = bench.evaluate(mock_model, mock_tok, split_name="dev", max_samples=5, device="cpu")
+    # Should use the cached 20 dev samples (first 5), not defaults
+    assert result.total == 5
+    # Verify the samples evaluated are from the cached dev partition
+    assert result.records[0]["sample_id"] in cached_dev_ids[:5]
+
+
+def test_preclamping_cache_key_identical_oversized_requests_reuse_cache(tmp_path):
+    """Identical oversized dev requests that clamp to same actual size reuse cache."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    # First load with dev_size=1000 (will clamp to 85 = 100 - 10 - 5)
+    p1 = bench.load_data(calibration_size=10, screening_size=5, dev_size=1000)
+    assert len(p1["dev"]) == 85  # Clamped
+
+    # Second load with same oversized dev_size=1000 - same requested sizes
+    p2 = bench.load_data(calibration_size=10, screening_size=5, dev_size=1000)
+    assert len(p2["dev"]) == 85
+    # Should reuse cache (same object) because requested cache key is identical
+    assert p1["calibration"] is p2["calibration"]
+    assert p1["dev"] is p2["dev"]
+
+
+def test_preclamping_cache_key_different_requested_sizes_trigger_reload(tmp_path):
+    """Different requested dev sizes that clamp to same actual size trigger reloads."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    # First load with dev_size=1000 (clamps to 85)
+    p1 = bench.load_data(calibration_size=10, screening_size=5, dev_size=1000)
+    assert len(p1["dev"]) == 85
+
+    # Second load with dev_size=200 (also clamps to 85) - different REQUESTED size
+    p2 = bench.load_data(calibration_size=10, screening_size=5, dev_size=200)
+    assert len(p2["dev"]) == 85
+    # Should be DIFFERENT objects because requested cache key differs (1000 vs 200)
+    assert p1["dev"] is not p2["dev"]
+    assert p1["calibration"] is not p2["calibration"]
+
+
+def test_partial_argument_resolution_after_explicit_load_unconfigured(tmp_path):
+    """Partial args after explicit load on unconfigured bench use resolved defaults."""
+    bench = _make_bench_json(tmp_path, seed=42)
+    # No configure_partitions() called - unconfigured benchmark
+    # First explicit load with specific sizes
+    p1 = bench.load_data(calibration_size=20, screening_size=10, dev_size=30)
+    assert len(p1["calibration"]) == 20
+    assert len(p1["screening"]) == 10
+    assert len(p1["dev"]) == 30
+
+    # Second load with only calibration_size specified - others should use defaults (256, 64, 512)
+    # but since we have 100 samples, dev will be clamped
+    p2 = bench.load_data(calibration_size=15)
+    assert len(p2["calibration"]) == 15
+    assert len(p2["screening"]) == 64  # Default from _resolve_partition_sizes
+    # dev_size defaults to 512 but will be clamped to 100 - 15 - 64 = 21
+    assert len(p2["dev"]) == 21
