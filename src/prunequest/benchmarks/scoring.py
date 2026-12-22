@@ -138,55 +138,41 @@ def verify_gsm8k_answer(prediction_text: str, gold_str: str) -> Tuple[bool, str,
     if not prediction_text or not gold_cleaned:
         return False, "", gold_cleaned
 
-    # 1. Try math-verify library if available
-    if HAS_MATH_VERIFY:
+    # An explicit final answer overrides earlier work, even when that work
+    # contains a number that the symbolic parser would otherwise accept.
+    boxed = extract_boxed_content(prediction_text)
+    hash_pos = prediction_text.rfind("####")
+    use_hash = hash_pos >= 0 and (boxed is None or hash_pos > prediction_text.rfind(r"\boxed{"))
+    if use_hash:
+        candidate = prediction_text[hash_pos + len("####"):].strip()
+        verification_text = candidate
+    elif boxed is not None:
+        candidate = boxed
+        verification_text = rf"\boxed{{{boxed}}}"
+    else:
+        candidate = None
+        verification_text = prediction_text
+
+    if HAS_MATH_VERIFY and verification_text:
         try:
-            p_pred = mv_parse(prediction_text)
-            p_gold = mv_parse(gold_cleaned)
-            if p_pred and p_gold and mv_verify(p_gold, p_pred):
-                extracted = str(p_pred[-1]) if p_pred else ""
-                return True, extracted, gold_cleaned
+            parsed = mv_parse(verification_text)
+            parsed_gold = mv_parse(gold_cleaned)
+            if parsed and parsed_gold and mv_verify(parsed_gold, parsed):
+                return True, str(parsed[-1]), gold_cleaned
         except Exception:
             pass
 
-    # 2. Check LaTeX \boxed{...} content
-    boxed = extract_boxed_content(prediction_text)
-    if boxed is not None:
-        cand = clean_math_answer(boxed)
-        if HAS_MATH_VERIFY:
-            try:
-                p_cand = mv_parse(cand)
-                p_gold = mv_parse(gold_cleaned)
-                if p_cand and p_gold and mv_verify(p_gold, p_cand):
-                    return True, cand, gold_cleaned
-            except Exception:
-                pass
+    if candidate is not None:
+        cleaned = clean_math_answer(candidate)
+        extracted = candidate if use_hash else cleaned
+        candidate_value = parse_numeric_value(cleaned)
+        gold_value = parse_numeric_value(gold_cleaned)
+        if candidate_value is not None and gold_value is not None:
+            if math.isclose(candidate_value, gold_value, rel_tol=1e-5, abs_tol=1e-5):
+                return True, extracted, gold_cleaned
+        return cleaned.lower() == gold_cleaned.lower(), extracted, gold_cleaned
 
-        cand_val = parse_numeric_value(cand)
-        gold_val = parse_numeric_value(gold_cleaned)
-        if cand_val is not None and gold_val is not None:
-            if math.isclose(cand_val, gold_val, rel_tol=1e-5, abs_tol=1e-5):
-                return True, cand, gold_cleaned
-
-        if cand.strip().lower() == gold_cleaned.strip().lower():
-            return True, cand, gold_cleaned
-
-        return False, cand, gold_cleaned
-
-    # 3. Check for explicit '####' separator in prediction
-    if "####" in prediction_text:
-        pred_cand = prediction_text.split("####")[-1].strip()
-        cand = clean_math_answer(pred_cand)
-        cand_val = parse_numeric_value(cand)
-        gold_val = parse_numeric_value(gold_cleaned)
-        if cand_val is not None and gold_val is not None:
-            if math.isclose(cand_val, gold_val, rel_tol=1e-5, abs_tol=1e-5):
-                return True, pred_cand, gold_cleaned
-        if cand.strip().lower() == gold_cleaned.strip().lower():
-            return True, pred_cand, gold_cleaned
-        return False, pred_cand, gold_cleaned
-
-    # 4. Check for explicit final answer declarations (e.g. "The answer is X", "Final Answer: X")
+    # Check explicit prose declarations when there is no answer delimiter.
     patterns = [
         r"(?:the\s+answer\s+is|final\s+answer\s+is|total\s+is|result\s+is)[\s:]*([\$]?-?\d+(?:,\d+)*(?:\.\d+)?|\$?-?\d+/\d+)",
         r"(?:equals|equal\s+to)[\s:]*([\$]?-?\d+(?:,\d+)*(?:\.\d+)?|\$?-?\d+/\d+)\s*\.?\s*$",

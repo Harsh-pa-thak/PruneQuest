@@ -16,6 +16,22 @@ from prunequest.benchmarks.scoring import parse_numeric_value, verify_gsm8k_answ
 from prunequest.exceptions import BenchmarkError
 
 
+@pytest.mark.parametrize(
+    ("prediction", "gold", "expected"),
+    [
+        ("The answer is 12.\n#### 7", "#### 12", False),
+        (r"\boxed{12}" + "\n#### 7", "#### 12", False),
+        ("The answer is 12.\n#### 7", "#### 7", True),
+        (r"\boxed{12}" + "\n#### 7", "#### 7", True),
+        ("#### 12\n" + r"\boxed{7}", "#### 7", True),
+        (r"\boxed{12}" + "\n####", "#### 12", False),
+    ],
+)
+def test_verify_gsm8k_uses_last_explicit_answer(prediction, gold, expected):
+    correct, _, _ = verify_gsm8k_answer(prediction, gold)
+    assert correct is expected
+
+
 def test_boxed_parsing():
     assert extract_boxed_content(r"The answer is \boxed{42}.") == "42"
     assert extract_boxed_content(r"First \boxed{10} then \boxed{20}") == "20"
