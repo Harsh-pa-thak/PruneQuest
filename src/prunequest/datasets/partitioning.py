@@ -35,9 +35,7 @@ class DatasetPartitioner:
         """
         # Validate required columns and filter malformed records, reusing the
         # shared normalization/deduplication semantics.
-        valid_samples = list(
-            cls._iter_valid_unique(raw_records, input_col, target_col)
-        )
+        valid_samples = list(cls._iter_valid_unique(raw_records, input_col, target_col))
         total_valid = len(valid_samples)
         needed = calibration_size + screening_size + dev_size
 
@@ -82,6 +80,7 @@ class DatasetPartitioner:
 
         # Source hash
         from prunequest.datasets.resolver import DatasetSourceResolver
+
         source_hash = DatasetSourceResolver.compute_source_hash(resolved_source)
 
         fingerprint = DatasetFingerprint(
@@ -108,8 +107,12 @@ class DatasetPartitioner:
         seen_hashes: Optional[set] = None,
         start_index: int = 0,
     ):
-        """Yield (absolute_index, valid_unique_raw_record) reusing partition normalization/dedup
-        semantics.
+        """Yield (absolute_index, valid_unique_raw_record) using prompt-level deduplication.
+
+        Deduplication is based on the normalized input prompt only (lowercased and stripped).
+        The first valid occurrence in source order is retained with its original target and sample ID.
+        An invalid first occurrence (missing target) does not prevent a later valid occurrence
+        from being retained.
 
         Missing scalars (None, NaN, pandas NA, NaT) are skipped. Valid falsy
         values such as 0, False and the literal string "nan" are preserved.
@@ -134,11 +137,11 @@ class DatasetPartitioner:
             if not val_in or not val_tgt:
                 continue
 
-            norm_content = f"{val_in.lower()} ||| {val_tgt.lower()}"
-            content_hash = hashlib.md5(norm_content.encode("utf-8")).hexdigest()
-            if content_hash in seen_hashes:
+            # Prompt-level deduplication: hash only the normalized input prompt
+            prompt_hash = hashlib.md5(val_in.lower().encode("utf-8")).hexdigest()
+            if prompt_hash in seen_hashes:
                 continue
-            seen_hashes.add(content_hash)
+            seen_hashes.add(prompt_hash)
 
             yield idx, r
 
@@ -156,18 +159,14 @@ class DatasetPartitioner:
         values such as 0, False and the literal string "nan" are preserved.
         Missing required column keys raise BenchmarkError (original behavior).
         """
-        for idx, r in cls._iter_valid_unique_rows(
-            raw_records, input_col, target_col, seen_hashes=seen_hashes
-        ):
+        for idx, r in cls._iter_valid_unique_rows(raw_records, input_col, target_col, seen_hashes=seen_hashes):
             val_in = str(r[input_col]).strip()
             val_tgt = str(r[target_col]).strip()
             sample_id = str(r.get("id", idx))
             yield BenchmarkSample(id=sample_id, question=val_in, gold_answer=val_tgt)
 
     @classmethod
-    def count_valid_unique_samples(
-        cls, raw_records: List[Dict[str, Any]], input_col: str, target_col: str
-    ) -> int:
+    def count_valid_unique_samples(cls, raw_records: List[Dict[str, Any]], input_col: str, target_col: str) -> int:
         """Count valid unique samples using the same normalization/dedup logic as partitioning."""
         return sum(1 for _ in cls._iter_valid_unique_rows(raw_records, input_col, target_col))
 
@@ -187,10 +186,26 @@ class DatasetPartitioner:
                 f"Dataset content hash mismatch: original={(existing_fp.get('source_hash') or '')[:12]}..., current={(current_fp.source_hash or '')[:12]}..."
             )
         if existing_fp.get("input_column") != current_fp.input_column:
-            mismatches.append(f"Input column mismatch: original={existing_fp.get('input_column')}, current={current_fp.input_column}")
+            mismatches.append(
+                f"Input column mismatch: original={existing_fp.get('input_column')}, current={current_fp.input_column}"
+            )
         if existing_fp.get("target_column") != current_fp.target_column:
-            mismatches.append(f"Target column mismatch: original={existing_fp.get('target_column')}, current={current_fp.target_column}")
+            mismatches.append(
+                f"Target column mismatch: original={existing_fp.get('target_column')}, current={current_fp.target_column}"
+            )
         if existing_fp.get("seed") != current_fp.seed:
-            mismatches.append(f"Partition random seed mismatch: original={existing_fp.get('seed')}, current={current_fp.seed}")
+            mismatches.append(
+                f"Partition random seed mismatch: original={existing_fp.get('seed')}, current={current_fp.seed}"
+            )
+        if existing_fp.get("partition_hashes") != current_fp.partition_hashes:
+            mismatches.append("Partition hashes mismatch: split membership differs")
+        if existing_fp.get("partition_counts") != current_fp.partition_counts:
+            mismatches.append("Partition counts mismatch: split sizes differ")
+        if existing_fp.get("task_type") != current_fp.task_type:
+            mismatches.append(
+                f"Task type mismatch: original={existing_fp.get('task_type')}, current={current_fp.task_type}"
+            )
+        if existing_fp.get("scorer") != current_fp.scorer:
+            mismatches.append(f"Scorer mismatch: original={existing_fp.get('scorer')}, current={current_fp.scorer}")
 
         return len(mismatches) == 0, mismatches
