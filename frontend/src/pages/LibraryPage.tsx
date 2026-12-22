@@ -6,8 +6,9 @@ import {
   X,
 } from 'lucide-react';
 import { RunSummaryItem } from '../types';
-import { fetchRuns, resumeRun, compareRuns } from '../services/api';
+import { fetchRuns, resumeRun, compareRuns, deleteRun } from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
+import { RunDeleteAction } from '../components/RunDeleteAction';
 
 interface LibraryPageProps {
   onNavigate: (tab: string, runId?: string) => void;
@@ -19,6 +20,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   const [search, setSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [sortKey, setSortKey] = useState<string>('newest');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [resuming, setResuming] = useState(false);
 
   // Compare Runs State
   const [selectedForCompare, setSelectedForCompare] = useState<string[]>([]);
@@ -59,12 +63,36 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   }, [statusFilter]);
 
   const handleResume = async (runId: string) => {
+    setResuming(true);
+    setConfirmDeleteId(null);
     setActionError(null);
     try {
       const res = await resumeRun(runId);
       onNavigate('running', res.run_id);
     } catch (e: any) {
       setActionError(`Could not resume run: ${e.message}`);
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  const handleDelete = async (runId: string) => {
+    if (confirmDeleteId !== runId || deleting || comparing || resuming) return;
+    setDeleting(true);
+    setActionError(null);
+    try {
+      await deleteRun(runId);
+      setRuns((items) => items.filter((run) => run.run_id !== runId));
+      setSelectedForCompare((ids) => ids.filter((id) => id !== runId));
+      if (comparisonResult?.run_a.run_id === runId || comparisonResult?.run_b.run_id === runId) {
+        setComparisonResult(null);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setActionError(`Could not delete run ${runId}: ${message}`);
+    } finally {
+      setConfirmDeleteId(null);
+      setDeleting(false);
     }
   };
 
@@ -113,7 +141,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       {actionError && (
-        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between">
+        <div role="alert" className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between">
           <span>{actionError}</span>
           <button onClick={() => setActionError(null)} className="font-semibold underline ml-4">Dismiss</button>
         </div>
@@ -138,7 +166,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
             {selectedForCompare.length === 2 && (
               <button
                 onClick={handleRunComparison}
-                disabled={comparing}
+                disabled={comparing || deleting}
                 className="bg-sage-700 hover:bg-sage-800 text-white font-semibold px-3 py-1 rounded-lg transition-colors"
               >
                 {comparing ? 'Comparing...' : 'Compare Side-by-Side'}
@@ -265,7 +293,10 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              if (!deleting) setConfirmDeleteId(null);
+            }}
             placeholder="Search by model, run ID, or benchmark..."
             className="w-full pl-9 pr-4 py-2 rounded-lg border border-surface-border bg-surface-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sage-500"
           />
@@ -277,7 +308,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
             <Filter className="w-3.5 h-3.5 text-stone-400" />
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              disabled={deleting}
+              onChange={(e) => {
+                setConfirmDeleteId(null);
+                setStatusFilter(e.target.value);
+              }}
               className="px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-50 focus:outline-none"
             >
               <option value="all">All Statuses</option>
@@ -364,11 +399,12 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
                     <td className="py-3 px-3">
                       <StatusBadge status={run.status} size="sm" />
                     </td>
-                    <td className="py-3 px-3 text-right space-x-2">
-                      {run.resumable && (
+                    <td className="py-3 px-3 text-right space-x-2 whitespace-nowrap">
+                      {run.resumable && confirmDeleteId !== run.run_id && (
                         <button
                           onClick={() => handleResume(run.run_id)}
-                          className="text-amber-700 hover:text-amber-900 font-semibold"
+                          disabled={resuming || deleting}
+                          className="text-amber-700 hover:text-amber-900 font-semibold disabled:opacity-50"
                           title="Resume optimization from last verified checkpoint"
                         >
                           Resume
@@ -380,6 +416,14 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
                       >
                         Details →
                       </button>
+                      <RunDeleteAction
+                        run={run}
+                        confirming={confirmDeleteId === run.run_id}
+                        busy={deleting || comparing || resuming}
+                        deleting={deleting && confirmDeleteId === run.run_id}
+                        onRequest={setConfirmDeleteId}
+                        onDelete={handleDelete}
+                      />
                     </td>
                   </tr>
                 ))}
