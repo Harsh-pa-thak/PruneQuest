@@ -11,7 +11,7 @@ import random
 import pandas as pd
 import yaml
 from typing import Dict, Any, List, Optional, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizer
 
@@ -37,8 +37,33 @@ class DatasetFields(BaseModel):
     choices: Optional[str] = None
 
 
+SUPPORTED_SOURCES = frozenset({"huggingface", "json", "jsonl", "csv", "parquet"})
+VALID_SPLIT_ROLES = frozenset({"calibration", "screening", "dev", "smoke", "final_test"})
+
+
+def _validate_source(v: str) -> str:
+    if not isinstance(v, str):
+        raise ValueError(f"Dataset source must be a string, got {type(v).__name__}")
+    if v.lower() not in SUPPORTED_SOURCES:
+        raise ValueError(f"Unsupported dataset source '{v}'. Valid: {sorted(SUPPORTED_SOURCES)}")
+    return v.lower()
+
+
+def _validate_split_mapping(v: Dict[str, str]) -> Dict[str, str]:
+    if not isinstance(v, dict):
+        raise ValueError(f"split_mapping must be a dict, got {type(v).__name__}")
+    for role, split_name in v.items():
+        if not isinstance(role, str):
+            raise ValueError(f"split_mapping role must be a string, got {type(role).__name__}")
+        if role not in VALID_SPLIT_ROLES:
+            raise ValueError(f"Unknown split_mapping role '{role}'. Valid: {sorted(VALID_SPLIT_ROLES)}")
+        if not isinstance(split_name, str) or not split_name.strip():
+            raise ValueError(f"split_mapping['{role}'] must be a non-empty string")
+    return v
+
+
 class DatasetConfig(BaseModel):
-    source: str = "huggingface"  # huggingface, json, jsonl, csv, parquet
+    source: str = "huggingface"
     path: str
     config_name: Optional[str] = None
     revision: Optional[str] = "main"
@@ -51,12 +76,34 @@ class DatasetConfig(BaseModel):
         "final_test": "test",
     })
 
+    _validate_source = field_validator("source", mode="after")(_validate_source)
+    _validate_split_mapping = field_validator("split_mapping", mode="after")(_validate_split_mapping)
+
+
+SUPPORTED_TASK_TYPES = frozenset({
+    "generation",
+    "multiple_choice",
+    "exact_answer",
+    "math_equivalence",
+    "perplexity",
+})
+
+
+def _validate_task_type(v: str) -> str:
+    if not isinstance(v, str):
+        raise ValueError(f"Task type must be a string, got {type(v).__name__}")
+    if v.lower() not in SUPPORTED_TASK_TYPES:
+        raise ValueError(f"Unsupported task type '{v}'. Valid: {sorted(SUPPORTED_TASK_TYPES)}")
+    return v.lower()
+
 
 class TaskConfig(BaseModel):
-    type: str = "generation"  # generation, multiple_choice, log_likelihood, perplexity
+    type: str = "generation"
     prompt_template: str = "{{ input }}"
     use_chat_template: bool = False
     system_prompt: Optional[str] = None
+
+    _validate_task_type = field_validator("type", mode="after")(_validate_task_type)
 
 
 class GenerationConfig(BaseModel):
@@ -65,10 +112,38 @@ class GenerationConfig(BaseModel):
     do_sample: bool = False
 
 
+SUPPORTED_METRICS = frozenset({
+    "exact_match", "normalized_match", "numeric_exact_match",
+    "math_verify", "multiple_choice", "regex", "perplexity"
+})
+
+
+def _validate_metric(v: str) -> str:
+    if not isinstance(v, str):
+        raise ValueError(f"Scoring metric must be a string, got {type(v).__name__}")
+    if v.lower() not in SUPPORTED_METRICS:
+        raise ValueError(f"Unsupported scoring metric '{v}'. Valid: {sorted(SUPPORTED_METRICS)}")
+    return v.lower()
+
+
 class ScoringConfig(BaseModel):
-    metric: str = "exact_match"  # exact_match, normalized_match, numeric_exact_match, math_verify, regex
+    metric: str = "exact_match"
     higher_is_better: bool = True
     regex_pattern: Optional[str] = None
+
+    _validate_metric = field_validator("metric", mode="after")(_validate_metric)
+
+    @model_validator(mode="after")
+    def _validate_regex_pattern(self) -> "ScoringConfig":
+        if self.metric.lower() == "regex":
+            v = self.regex_pattern
+            if not v or not isinstance(v, str) or not v.strip():
+                raise ValueError("scoring.regex_pattern required and must be non-empty when metric='regex'")
+            try:
+                re.compile(v)
+            except re.error as e:
+                raise ValueError(f"Invalid regex pattern: {e}")
+        return self
 
 
 class OptimizationConfig(BaseModel):

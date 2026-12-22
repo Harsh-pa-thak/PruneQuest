@@ -9,6 +9,7 @@ import pandas as pd
 from unittest.mock import patch
 import random
 import pytest
+from typing import Dict, Any, List, Tuple
 from prunequest.benchmarks.spec import (
     BenchmarkSpec,
     NativeBenchmark,
@@ -716,3 +717,377 @@ def test_partial_argument_resolution_after_explicit_load_unconfigured(tmp_path):
     assert len(p2["screening"]) == 64  # Default from _resolve_partition_sizes
     # dev_size defaults to 512 but will be clamped to 100 - 15 - 64 = 21
     assert len(p2["dev"]) == 21
+
+
+# ===== Validation Regression Tests =====
+
+
+def _valid_spec_dict(tmp_path):
+    """Create a minimal valid spec dict."""
+    data = [{"question": f"Q{i}", "answer": f"A{i}"} for i in range(20)]
+    path = tmp_path / "data.json"
+    path.write_text(json.dumps(data))
+    return {
+        "version": 1,
+        "name": "valid_test",
+        "dataset": {"source": "json", "path": str(path), "fields": {"input": "question", "target": "answer"}},
+        "task": {"type": "generation"},
+        "scoring": {"metric": "exact_match"},
+        "optimization": {"metric": "exact_match", "retention": 0.99},
+    }
+
+
+def _validate_spec_dict(spec_dict: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    """Validate a BenchmarkSpec dict using Pydantic model_validate."""
+    errors = []
+    try:
+        spec = BenchmarkSpec.model_validate(spec_dict)
+        if not spec.name:
+            errors.append("Spec 'name' is required.")
+        if not spec.dataset.path:
+            errors.append("Dataset 'path' is required.")
+    except Exception as e:
+        errors.append(f"Validation error: {str(e)}")
+    return len(errors) == 0, errors
+
+
+@pytest.mark.parametrize("source", ["huggingface", "json", "jsonl", "csv", "parquet"])
+def test_valid_dataset_sources(tmp_path, source):
+    """All supported dataset sources accepted."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["source"] = source
+    if source == "huggingface":
+        spec_dict["dataset"]["path"] = "dummy/dataset"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Source {source} rejected: {errors}"
+
+
+def test_invalid_dataset_source_rejected(tmp_path):
+    """Unknown dataset source rejected."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["source"] = "invalid_source"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("Unsupported dataset source" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "task_type", ["generation", "perplexity", "multiple_choice", "exact_answer", "math_equivalence"]
+)
+def test_valid_task_types(tmp_path, task_type):
+    """All legitimate task types from TaskType enum accepted."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["task"]["type"] = task_type
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Task type {task_type} rejected: {errors}"
+
+
+def test_invalid_task_type_rejected(tmp_path):
+    """Unknown task types rejected (e.g., log_likelihood, unsupported)."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["task"]["type"] = "log_likelihood"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("Unsupported task type" in e for e in errors)
+
+    spec_dict["task"]["type"] = "unsupported"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("Unsupported task type" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "metric",
+    ["exact_match", "normalized_match", "numeric_exact_match", "math_verify", "multiple_choice", "regex", "perplexity"],
+)
+def test_valid_scoring_metrics(tmp_path, metric):
+    """All seven supported scoring metrics accepted."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = metric
+    if metric == "regex":
+        spec_dict["scoring"]["regex_pattern"] = "Answer: (\\d+)"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Metric {metric} rejected: {errors}"
+
+
+def test_invalid_scoring_metric_rejected(tmp_path):
+    """Unknown scoring metric rejected."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "unknown_metric"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("Unsupported scoring metric" in e for e in errors)
+
+
+def test_regex_requires_non_empty_pattern(tmp_path):
+    """regex metric requires non-empty, compilable regex_pattern."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "regex"
+    spec_dict["scoring"]["regex_pattern"] = ""
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("regex_pattern required" in e for e in errors)
+
+
+def test_regex_rejects_invalid_pattern(tmp_path):
+    """Invalid regex pattern rejected."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "regex"
+    spec_dict["scoring"]["regex_pattern"] = "[invalid"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("Invalid regex pattern" in e for e in errors)
+
+
+def test_regex_accepts_valid_pattern(tmp_path):
+    """Valid regex pattern accepted."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "regex"
+    spec_dict["scoring"]["regex_pattern"] = "Answer: (\\d+)"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Valid regex rejected: {errors}"
+
+
+@pytest.mark.parametrize("role", ["calibration", "screening", "dev", "smoke", "final_test"])
+def test_valid_split_mapping_roles(tmp_path, role):
+    """All standard split_mapping roles accepted."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["split_mapping"] = {role: "train"}
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Role {role} rejected: {errors}"
+
+
+def test_unknown_split_mapping_role_rejected(tmp_path):
+    """Unknown split_mapping role rejected."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["split_mapping"] = {"unknown_role": "train"}
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("Unknown split_mapping role" in e for e in errors)
+
+
+def test_split_mapping_rejects_blank_value(tmp_path):
+    """split_mapping with blank value rejected."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["split_mapping"] = {"calibration": ""}
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("non-empty string" in e for e in errors)
+
+
+def test_partial_split_mapping_accepted(tmp_path):
+    """Partial split_mapping (only some roles) accepted."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["split_mapping"] = {"calibration": "train", "dev": "validation"}
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Partial mapping rejected: {errors}"
+
+
+def test_custom_split_names_accepted(tmp_path):
+    """Custom split names in split_mapping accepted."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["split_mapping"] = {"calibration": "my_train", "dev": "my_val", "final_test": "my_test"}
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Custom split names rejected: {errors}"
+
+
+def test_shared_splits_accepted(tmp_path):
+    """Shared split names in split_mapping accepted (e.g., calibration and screening both use train)."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["split_mapping"] = {
+        "calibration": "train",
+        "screening": "train",
+        "dev": "validation",
+        "smoke": "validation",
+    }
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Shared splits rejected: {errors}"
+
+
+def test_case_insensitive_source(tmp_path):
+    """Dataset source is case-insensitive."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["source"] = "JSON"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Case-insensitive source rejected: {errors}"
+
+
+def test_case_insensitive_task_type(tmp_path):
+    """Task type is case-insensitive."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["task"]["type"] = "GENERATION"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Case-insensitive task type rejected: {errors}"
+
+
+def test_case_insensitive_metric(tmp_path):
+    """Scoring metric is case-insensitive."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "EXACT_MATCH"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Case-insensitive metric rejected: {errors}"
+
+
+def test_validation_on_direct_construction(tmp_path):
+    """Pydantic validators catch invalid configs on direct BenchmarkSpec construction."""
+    from pydantic import ValidationError
+
+    data = [{"question": f"Q{i}", "answer": f"A{i}"} for i in range(20)]
+    path = tmp_path / "data.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValidationError, match="Unsupported dataset source"):
+        BenchmarkSpec(
+            version=1,
+            name="test",
+            dataset={"source": "invalid", "path": str(path), "fields": {"input": "question", "target": "answer"}},
+            task={"type": "generation"},
+            scoring={"metric": "exact_match"},
+            optimization={"metric": "exact_match", "retention": 0.99},
+        )
+
+
+def test_validation_on_yaml_loading(tmp_path):
+    """YAML loading validates via Pydantic."""
+    from pydantic import ValidationError
+
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["source"] = "invalid"
+    import yaml
+
+    yaml_path = tmp_path / "spec.yaml"
+    yaml_path.write_text(yaml.dump(spec_dict))
+    with pytest.raises(ValidationError, match="Unsupported dataset source"):
+        BenchmarkSpec.from_yaml(str(yaml_path))
+
+
+def test_validation_on_compiler_yaml(tmp_path):
+    """Compiler validate_spec catches invalid YAML."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["source"] = "invalid"
+    import yaml
+
+    yaml_path = tmp_path / "spec.yaml"
+    yaml_path.write_text(yaml.dump(spec_dict))
+    valid, errors = BenchmarkSpecCompiler.validate_spec(str(yaml_path))
+    assert not valid
+    assert any("Unsupported dataset source" in e for e in errors)
+
+
+def test_preview_spec_rejects_invalid_spec(tmp_path):
+    """preview_spec rejects invalid spec via compiler."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["dataset"]["source"] = "invalid"
+    import yaml
+
+    yaml_path = tmp_path / "spec.yaml"
+    yaml_path.write_text(yaml.dump(spec_dict))
+    with pytest.raises(Exception, match="Unsupported dataset source"):
+        BenchmarkSpecCompiler.preview_spec(str(yaml_path))
+
+
+def test_valid_existing_spec_still_works(tmp_path):
+    """Existing valid spec from test_spec_yaml_validation_and_scoring still passes."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "numeric_exact_match"
+    spec_dict["task"]["prompt_template"] = "Solve: {{ input }}"
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert valid, f"Previously valid spec rejected: {errors}"
+
+
+# ===== Malformed type tests =====
+
+
+@pytest.mark.parametrize(
+    "field,value,error_substr",
+    [
+        ("dataset.source", 123, "Input should be a valid string"),
+        ("dataset.source", ["json"], "Input should be a valid string"),
+        ("task.type", 456, "Input should be a valid string"),
+        ("scoring.metric", 789, "Input should be a valid string"),
+        ("dataset.split_mapping", "not_a_dict", "Input should be a valid dictionary"),
+        ("dataset.split_mapping", {"calibration": 123}, "Input should be a valid string"),
+        ("dataset.split_mapping", {123: "train"}, "Input should be a valid string"),
+    ],
+)
+def test_malformed_types_rejected(tmp_path, field, value, error_substr):
+    """Malformed types for validated fields are rejected with ValidationError."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    # Navigate to nested field
+    parts = field.split(".")
+    target = spec_dict
+    for part in parts[:-1]:
+        target = target[part]
+    target[parts[-1]] = value
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid, f"Expected rejection for {field}={value}, got valid"
+    assert any(error_substr in e for e in errors), f"Expected '{error_substr}' in errors: {errors}"
+
+
+def test_missing_regex_pattern_direct_construction(tmp_path):
+    """Missing regex_pattern on direct construction with metric=regex raises ValidationError."""
+    from pydantic import ValidationError
+
+    data = [{"question": f"Q{i}", "answer": f"A{i}"} for i in range(20)]
+    path = tmp_path / "data.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValidationError, match="regex_pattern required"):
+        BenchmarkSpec(
+            version=1,
+            name="test",
+            dataset={"source": "json", "path": str(path), "fields": {"input": "question", "target": "answer"}},
+            task={"type": "generation"},
+            scoring={"metric": "regex"},  # No regex_pattern
+            optimization={"metric": "regex", "retention": 0.99},
+        )
+
+
+def test_missing_regex_pattern_yaml_loading(tmp_path):
+    """Missing regex_pattern on YAML loading raises ValidationError."""
+    from pydantic import ValidationError
+
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "regex"
+    spec_dict["scoring"]["regex_pattern"] = None
+    import yaml
+
+    yaml_path = tmp_path / "spec.yaml"
+    yaml_path.write_text(yaml.dump(spec_dict))
+    with pytest.raises(ValidationError, match="regex_pattern required"):
+        BenchmarkSpec.from_yaml(str(yaml_path))
+
+
+def test_missing_regex_pattern_compiler_validate(tmp_path):
+    """Missing regex_pattern caught by compiler validate_spec."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "regex"
+    spec_dict["scoring"]["regex_pattern"] = None
+    import yaml
+
+    yaml_path = tmp_path / "spec.yaml"
+    yaml_path.write_text(yaml.dump(spec_dict))
+    valid, errors = BenchmarkSpecCompiler.validate_spec(str(yaml_path))
+    assert not valid
+    assert any("regex_pattern required" in e for e in errors)
+
+
+def test_missing_regex_pattern_preview_spec(tmp_path):
+    """Missing regex_pattern caught by preview_spec."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "regex"
+    spec_dict["scoring"]["regex_pattern"] = None
+    import yaml
+
+    yaml_path = tmp_path / "spec.yaml"
+    yaml_path.write_text(yaml.dump(spec_dict))
+    with pytest.raises(Exception, match="regex_pattern required"):
+        BenchmarkSpecCompiler.preview_spec(str(yaml_path))
+
+
+def test_empty_whitespace_regex_pattern_rejected(tmp_path):
+    """Whitespace-only regex_pattern rejected."""
+    spec_dict = _valid_spec_dict(tmp_path)
+    spec_dict["scoring"]["metric"] = "regex"
+    spec_dict["scoring"]["regex_pattern"] = "   "
+    valid, errors = _validate_spec_dict(spec_dict)
+    assert not valid
+    assert any("regex_pattern required" in e for e in errors)
