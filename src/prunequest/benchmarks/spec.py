@@ -7,6 +7,7 @@ import os
 import re
 import json
 import math
+import random
 import pandas as pd
 import yaml
 from typing import Dict, Any, List, Optional, Tuple
@@ -286,6 +287,10 @@ class NativeBenchmark(BaseBenchmark):
             BenchmarkSample(id=r["id"], question=r["input"], gold_answer=r["target"], metadata=r.get("metadata", {}))
             for r in raw_records
         ]
+
+        # Deterministic shuffle for single-split datasets (matching DatasetPartitioner)
+        rng = random.Random(self.seed)
+        rng.shuffle(samples)
 
         # Disjoint deterministic slicing to strictly prevent data leakage between calibration and evaluation
         total_len = len(samples)
