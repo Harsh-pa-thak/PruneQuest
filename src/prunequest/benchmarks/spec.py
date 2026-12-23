@@ -7,10 +7,11 @@ import os
 import re
 import json
 import math
+import random
 import pandas as pd
 import yaml
 from typing import Dict, Any, List, Optional, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizer
 
@@ -36,8 +37,33 @@ class DatasetFields(BaseModel):
     choices: Optional[str] = None
 
 
+SUPPORTED_SOURCES = frozenset({"huggingface", "json", "jsonl", "csv", "parquet"})
+VALID_SPLIT_ROLES = frozenset({"calibration", "screening", "dev", "smoke", "final_test"})
+
+
+def _validate_source(v: str) -> str:
+    if not isinstance(v, str):
+        raise ValueError(f"Dataset source must be a string, got {type(v).__name__}")
+    if v.lower() not in SUPPORTED_SOURCES:
+        raise ValueError(f"Unsupported dataset source '{v}'. Valid: {sorted(SUPPORTED_SOURCES)}")
+    return v.lower()
+
+
+def _validate_split_mapping(v: Dict[str, str]) -> Dict[str, str]:
+    if not isinstance(v, dict):
+        raise ValueError(f"split_mapping must be a dict, got {type(v).__name__}")
+    for role, split_name in v.items():
+        if not isinstance(role, str):
+            raise ValueError(f"split_mapping role must be a string, got {type(role).__name__}")
+        if role not in VALID_SPLIT_ROLES:
+            raise ValueError(f"Unknown split_mapping role '{role}'. Valid: {sorted(VALID_SPLIT_ROLES)}")
+        if not isinstance(split_name, str) or not split_name.strip():
+            raise ValueError(f"split_mapping['{role}'] must be a non-empty string")
+    return v
+
+
 class DatasetConfig(BaseModel):
-    source: str = "huggingface"  # huggingface, json, jsonl, csv, parquet
+    source: str = "huggingface"
     path: str
     config_name: Optional[str] = None
     revision: Optional[str] = "main"
@@ -50,12 +76,34 @@ class DatasetConfig(BaseModel):
         "final_test": "test",
     })
 
+    _validate_source = field_validator("source", mode="after")(_validate_source)
+    _validate_split_mapping = field_validator("split_mapping", mode="after")(_validate_split_mapping)
+
+
+SUPPORTED_TASK_TYPES = frozenset({
+    "generation",
+    "multiple_choice",
+    "exact_answer",
+    "math_equivalence",
+    "perplexity",
+})
+
+
+def _validate_task_type(v: str) -> str:
+    if not isinstance(v, str):
+        raise ValueError(f"Task type must be a string, got {type(v).__name__}")
+    if v.lower() not in SUPPORTED_TASK_TYPES:
+        raise ValueError(f"Unsupported task type '{v}'. Valid: {sorted(SUPPORTED_TASK_TYPES)}")
+    return v.lower()
+
 
 class TaskConfig(BaseModel):
-    type: str = "generation"  # generation, multiple_choice, log_likelihood, perplexity
+    type: str = "generation"
     prompt_template: str = "{{ input }}"
     use_chat_template: bool = False
     system_prompt: Optional[str] = None
+
+    _validate_task_type = field_validator("type", mode="after")(_validate_task_type)
 
 
 class GenerationConfig(BaseModel):
@@ -64,10 +112,38 @@ class GenerationConfig(BaseModel):
     do_sample: bool = False
 
 
+SUPPORTED_METRICS = frozenset({
+    "exact_match", "normalized_match", "numeric_exact_match",
+    "math_verify", "multiple_choice", "regex", "perplexity"
+})
+
+
+def _validate_metric(v: str) -> str:
+    if not isinstance(v, str):
+        raise ValueError(f"Scoring metric must be a string, got {type(v).__name__}")
+    if v.lower() not in SUPPORTED_METRICS:
+        raise ValueError(f"Unsupported scoring metric '{v}'. Valid: {sorted(SUPPORTED_METRICS)}")
+    return v.lower()
+
+
 class ScoringConfig(BaseModel):
-    metric: str = "exact_match"  # exact_match, normalized_match, numeric_exact_match, math_verify, regex
+    metric: str = "exact_match"
     higher_is_better: bool = True
     regex_pattern: Optional[str] = None
+
+    _validate_metric = field_validator("metric", mode="after")(_validate_metric)
+
+    @model_validator(mode="after")
+    def _validate_regex_pattern(self) -> "ScoringConfig":
+        if self.metric.lower() == "regex":
+            v = self.regex_pattern
+            if not v or not isinstance(v, str) or not v.strip():
+                raise ValueError("scoring.regex_pattern required and must be non-empty when metric='regex'")
+            try:
+                re.compile(v)
+            except re.error as e:
+                raise ValueError(f"Invalid regex pattern: {e}")
+        return self
 
 
 class OptimizationConfig(BaseModel):
@@ -106,6 +182,7 @@ class NativeBenchmark(BaseBenchmark):
         else:
             self.metric_direction = "higher" if spec.scoring.higher_is_better else "lower"
         self._loaded_samples: Optional[Dict[str, List[BenchmarkSample]]] = None
+        self._loaded_cache_key: Optional[Tuple[int, int, int, int]] = None
 
     @staticmethod
     def _normalize_chat_messages(raw_messages: Any) -> List[Dict[str, str]]:
@@ -182,14 +259,30 @@ class NativeBenchmark(BaseBenchmark):
         self,
         calibration_size: Optional[int] = None,
         dev_size: Optional[int] = None,
-        smoke_size: int = 16,
+        smoke_size: Optional[int] = None,
         screening_size: Optional[int] = None,
     ) -> Dict[str, List[BenchmarkSample]]:
+        # Detect explicit request: any non-None Optional OR explicit smoke_size (not None)
+        explicit_request = any(v is not None for v in [calibration_size, screening_size, dev_size]) or smoke_size is not None
+
+        # Resolve sizes (uses partition_sizes from configure_partitions)
         calibration_size, screening_size, dev_size = self._resolve_partition_sizes(
             calibration_size, screening_size, dev_size, defaults=(256, 64, 512)
         )
+        # Effective smoke_size: explicit value or default 16
+        effective_smoke_size = smoke_size if smoke_size is not None else 16
+
+        # Cache key from RESOLVED sizes before clamping
+        cache_key = (calibration_size, screening_size, dev_size, effective_smoke_size)
+
+        # Cache hit: explicit request with matching key, OR parameterless call (returns active cache)
         if self._loaded_samples is not None:
-            return self._loaded_samples
+            if explicit_request:
+                if self._loaded_cache_key == cache_key:
+                    return self._loaded_samples
+            else:
+                # Parameterless call: return active cache regardless of key
+                return self._loaded_samples
 
         source = self.spec.dataset.source.lower()
         path = self.spec.dataset.path
@@ -244,7 +337,7 @@ class NativeBenchmark(BaseBenchmark):
                     if dev_len == 0:
                         raise BenchmarkError(f"Validation split '{val_sp}' is empty.")
                     dev_samples = [BenchmarkSample(id=f"val_{r['id']}", question=r["input"], gold_answer=r["target"], metadata=r.get("metadata", {})) for r in val_records[:dev_len]]
-                    smoke_samples = dev_samples[:min(dev_len, smoke_size)]
+                    smoke_samples = dev_samples[:min(dev_len, effective_smoke_size)]
                     test_samples = [BenchmarkSample(id=f"test_{r['id']}", question=r["input"], gold_answer=r["target"], metadata=r.get("metadata", {})) for r in test_records]
 
                     self._loaded_samples = {
@@ -255,6 +348,7 @@ class NativeBenchmark(BaseBenchmark):
                         "test": test_samples,
                         "full": calib_samples + screen_samples + dev_samples,
                     }
+                    self._loaded_cache_key = cache_key
                     return self._loaded_samples
 
                 # Single split in DatasetDict
@@ -287,6 +381,10 @@ class NativeBenchmark(BaseBenchmark):
             for r in raw_records
         ]
 
+        # Deterministic shuffle for single-split datasets (matching DatasetPartitioner)
+        rng = random.Random(self.seed)
+        rng.shuffle(samples)
+
         # Disjoint deterministic slicing to strictly prevent data leakage between calibration and evaluation
         total_len = len(samples)
         min_needed = calibration_size + screening_size
@@ -310,7 +408,7 @@ class NativeBenchmark(BaseBenchmark):
         dev_end = screen_end + dev_size
 
         dev_samples = samples[screen_end:dev_end]
-        smoke_samples = dev_samples[:min(len(dev_samples), smoke_size)]
+        smoke_samples = dev_samples[:min(len(dev_samples), effective_smoke_size)]
 
         self._loaded_samples = {
             "calibration": samples[:calib_end],
@@ -320,6 +418,7 @@ class NativeBenchmark(BaseBenchmark):
             "test": samples[dev_end:],
             "full": samples,
         }
+        self._loaded_cache_key = cache_key
         return self._loaded_samples
 
     def format_prompt(self, tokenizer: PreTrainedTokenizer, sample: BenchmarkSample) -> str:
