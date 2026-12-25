@@ -28,6 +28,37 @@ class DatasetManager:
 
     SYSTEM_PROMPT = "Please reason step by step, and put your final answer within \\boxed{}."
 
+    @staticmethod
+    def _safe_text(value: Any) -> str:
+        if value is None:
+            return ""
+        # Handle pandas/float NaN cleanly without importing pandas eagerly.
+        if isinstance(value, float) and value != value:
+            return ""
+        return str(value).strip()
+
+    @classmethod
+    def _format_full_text(
+        cls,
+        q: str,
+        a: str,
+        tokenizer: Optional[PreTrainedTokenizer],
+    ) -> Optional[str]:
+        if tokenizer is None:
+            return None
+        messages = [
+            {"role": "system", "content": cls.SYSTEM_PROMPT},
+            {"role": "user", "content": q},
+            {"role": "assistant", "content": a},
+        ]
+        if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
+            return tokenizer.apply_chat_template(messages, tokenize=False)
+        return (
+            f"<|im_start|>system\n{cls.SYSTEM_PROMPT}<|im_end|>\n"
+            f"<|im_start|>user\n{q}<|im_end|>\n"
+            f"<|im_start|>assistant\n{a}<|im_end|>\n"
+        )
+
     def __init__(
         self,
         dataset_name: str = "openai/gsm8k",
@@ -90,19 +121,9 @@ class DatasetManager:
         idx_accept = indices[calibration_samples + screening_samples : calibration_samples + screening_samples + acceptance_samples]
 
         def format_sample(item: Dict[str, Any], split: str, idx: int) -> DatasetSample:
-            q = item.get("question", "").strip()
-            a = item.get("answer", "").strip()
-            full_text = None
-            if tokenizer is not None:
-                messages = [
-                    {"role": "system", "content": self.SYSTEM_PROMPT},
-                    {"role": "user", "content": q},
-                    {"role": "assistant", "content": a},
-                ]
-                if hasattr(tokenizer, "apply_chat_template") and tokenizer.chat_template:
-                    full_text = tokenizer.apply_chat_template(messages, tokenize=False)
-                else:
-                    full_text = f"<|im_start|>system\n{self.SYSTEM_PROMPT}<|im_end|>\n<|im_start|>user\n{q}<|im_end|>\n<|im_start|>assistant\n{a}<|im_end|>\n"
+            q = self._safe_text(item.get("question"))
+            a = self._safe_text(item.get("answer"))
+            full_text = self._format_full_text(q, a, tokenizer)
             return DatasetSample(
                 id=f"{split}_{idx}",
                 question=q,
@@ -127,15 +148,28 @@ class DatasetManager:
         acceptance_samples: int,
         tokenizer: Optional[PreTrainedTokenizer],
     ) -> Dict[str, List[DatasetSample]]:
-        items = []
-        if file_path.endswith(".jsonl"):
+        items: List[Dict[str, Any]] = []
+        lower_path = file_path.lower()
+        if lower_path.endswith(".jsonl"):
             with open(file_path, "r", encoding="utf-8") as f:
                 for line in f:
                     if line.strip():
                         items.append(json.loads(line))
-        elif file_path.endswith(".json"):
+        elif lower_path.endswith(".json"):
             with open(file_path, "r", encoding="utf-8") as f:
-                items = json.load(f)
+                loaded = json.load(f)
+                items = loaded if isinstance(loaded, list) else [loaded]
+        elif lower_path.endswith(".csv"):
+            import pandas as pd
+            items = pd.read_csv(file_path).to_dict(orient="records")
+        elif lower_path.endswith(".parquet"):
+            import pandas as pd
+            items = pd.read_parquet(file_path).to_dict(orient="records")
+        else:
+            raise ValueError(
+                f"Unsupported local dataset file format '{file_path}'. "
+                "Supported formats: .jsonl, .json, .csv, .parquet."
+            )
 
         rng = random.Random(self.seed)
         total_requested = calibration_samples + screening_samples + acceptance_samples
@@ -154,12 +188,20 @@ class DatasetManager:
         idx_test = indices[calibration_samples + screening_samples + acceptance_samples :]
 
         def to_sample(item: Dict[str, Any], split: str, idx: int) -> DatasetSample:
-            q = item.get("question", item.get("prompt", "")).strip()
-            a = item.get("answer", item.get("target", "")).strip()
+            q_raw = item.get("question")
+            if q_raw is None:
+                q_raw = item.get("prompt")
+            a_raw = item.get("answer")
+            if a_raw is None:
+                a_raw = item.get("target")
+            q = self._safe_text(q_raw)
+            a = self._safe_text(a_raw)
+            full_text = self._format_full_text(q, a, tokenizer)
             return DatasetSample(
                 id=f"{split}_{idx}",
                 question=q,
                 gold_answer=a,
+                full_text=full_text,
                 metadata={"split": split, "original_index": idx},
             )
 

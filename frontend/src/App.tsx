@@ -33,7 +33,7 @@ export const App: React.FC = () => {
       setActiveJob(active);
 
       if (active.active && active.job) {
-        setActiveRunId(active.job.run_id);
+        setActiveRunId((prev) => prev ?? active.job!.run_id);
       }
     } catch (e) {
       console.error('Failed to load application state:', e);
@@ -73,7 +73,7 @@ export const App: React.FC = () => {
         currentTab={currentTab}
         onSelectTab={(tab) => handleNavigate(tab)}
         hasActiveJob={activeJob.active}
-        activeRunId={activeRunId}
+        activeRunId={activeJob.active && activeJob.job ? activeJob.job.run_id : activeRunId}
         systemInfo={systemInfo}
       />
 

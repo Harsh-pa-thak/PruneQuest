@@ -4,6 +4,7 @@ Guarantees zero-loss atomic rollback across arbitrary combinations of width and 
 """
 
 from typing import Dict, Any, Optional, List, Tuple
+import torch
 from transformers import PreTrainedModel
 
 from prunequest.flap.pruning.manager import PruningStateManager
@@ -130,12 +131,20 @@ class JointStateManager:
         model: PreTrainedModel,
         plan: AllocationPlan,
         active_channels: Optional[Dict[int, List[int]]] = None,
+        means: Optional[Dict[int, torch.Tensor]] = None,
+        apply_bias_compensation: bool = False,
     ) -> int:
         """
         Physically slices SwiGLU MLP intermediate projections according to the plan.
         Returns the number of parameters removed.
         """
-        res = MLPSlicer.apply_plan(model, plan, active_channels=active_channels)
+        res = MLPSlicer.apply_plan(
+            model,
+            plan,
+            active_channels=active_channels,
+            means=means,
+            apply_bias_compensation=apply_bias_compensation,
+        )
         return res["total_params_removed"]
 
     @classmethod
@@ -152,6 +161,8 @@ class JointStateManager:
         plan: Optional[AllocationPlan],
         active_channels: Optional[Dict[int, List[int]]] = None,
         head_plan: Optional[HeadAllocationPlan] = None,
+        means: Optional[Dict[int, torch.Tensor]] = None,
+        apply_bias_compensation: bool = False,
     ) -> Tuple[int, int]:
         """
         Applies a joint candidate: optionally slicing surviving MLPs, attention heads, and removing a block.
@@ -161,7 +172,13 @@ class JointStateManager:
         params_before = sum(p.numel() for p in model.parameters())
 
         if plan is not None:
-            cls.slice_mlp_channels(model, plan, active_channels=active_channels)
+            cls.slice_mlp_channels(
+                model,
+                plan,
+                active_channels=active_channels,
+                means=means,
+                apply_bias_compensation=apply_bias_compensation,
+            )
 
         if head_plan is not None:
             cls.slice_attention_heads(model, head_plan)

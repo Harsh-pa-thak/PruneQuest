@@ -2,7 +2,7 @@
 Streaming forward-hook activation statistics collector for FLAP importance profiling.
 """
 
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from dataclasses import dataclass
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizer
@@ -57,6 +57,8 @@ class FLAPActivationCollector:
 
         num_layers = len(layers)
 
+        active_mask: Dict[str, Optional[torch.Tensor]] = {"mask": None}
+
         # Initialize accumulators on CPU or device
         for l_idx in range(num_layers):
             mlp = layers[l_idx].mlp
@@ -77,9 +79,15 @@ class FLAPActivationCollector:
                     if not args:
                         return
                     act = args[0].detach()
-                    # Flatten to [N_tokens, D]
-                    act_flat = act.view(-1, act.shape[-1]).to(torch.float64).cpu()
+                    mask = active_mask["mask"]
+                    if mask is not None and act.dim() == 3 and mask.shape == act.shape[:2]:
+                        valid = mask.to(device=act.device, dtype=torch.bool)
+                        act_flat = act[valid].to(torch.float64).cpu()
+                    else:
+                        act_flat = act.view(-1, act.shape[-1]).to(torch.float64).cpu()
                     n_tokens = act_flat.shape[0]
+                    if n_tokens == 0:
+                        return
 
                     st = self.stats[layer_idx]
                     st["token_count"] += n_tokens
@@ -92,20 +100,34 @@ class FLAPActivationCollector:
             self.hooks.append(handle)
 
         model.eval()
+        bs = max(1, int(batch_size or 1))
+        target_device = self.device if torch.cuda.is_available() and "cuda" in self.device else "cpu"
+        orig_pad = getattr(tokenizer, "pad_token", None)
+        if bs > 1 and orig_pad is None and getattr(tokenizer, "eos_token", None) is not None:
+            tokenizer.pad_token = tokenizer.eos_token
 
         try:
             with torch.inference_mode():
-                for sample in tqdm(samples, desc="FLAP Calibration Profiling"):
-                    text = sample.full_text or f"{sample.question}\n{sample.gold_answer}"
+                texts = [sample.full_text or f"{sample.question}\n{sample.gold_answer}" for sample in samples]
+                for start in tqdm(range(0, len(texts), bs), desc="FLAP Calibration Profiling"):
+                    batch_texts = texts[start : start + bs]
                     enc = tokenizer(
-                        text,
+                        batch_texts,
                         return_tensors="pt",
+                        padding=bs > 1,
                         truncation=True,
                         max_length=max_length,
-                    ).to(self.device if torch.cuda.is_available() and "cuda" in self.device else "cpu")
-
+                    )
+                    if hasattr(enc, "to"):
+                        enc = enc.to(target_device)
+                    else:
+                        enc = {k: v.to(target_device) if hasattr(v, "to") else v for k, v in enc.items()}
+                    active_mask["mask"] = enc.get("attention_mask") if isinstance(enc, dict) or hasattr(enc, "get") else None
                     model(**enc)
         finally:
+            active_mask["mask"] = None
+            if bs > 1 and orig_pad is None and hasattr(tokenizer, "pad_token"):
+                tokenizer.pad_token = None
             # Remove all hooks immediately
             for h in self.hooks:
                 h.remove()

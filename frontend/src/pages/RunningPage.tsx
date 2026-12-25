@@ -42,11 +42,17 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
     }
   };
 
+  const isTerminal =
+    runDetails?.status === 'completed' ||
+    runDetails?.status === 'interrupted' ||
+    runDetails?.status === 'failed';
+
   useEffect(() => {
     loadDetails();
+    if (isTerminal) return;
     const interval = setInterval(loadDetails, 3000);
     return () => clearInterval(interval);
-  }, [runId]);
+  }, [runId, isTerminal]);
 
   // Connect SSE for real-time streaming
   useEffect(() => {
@@ -142,20 +148,23 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
       };
     });
 
-  const isTerminal =
-    runDetails?.status === 'completed' ||
-    runDetails?.status === 'interrupted' ||
-    runDetails?.status === 'failed';
-
   // Extract latest metrics from events or details
+  const lastRetentionEvent = [...events].reverse().find(
+    (ev) => ev?.payload?.accuracy_retention_pct !== undefined || ev?.payload?.accuracy_retention !== undefined
+  );
+  const liveRetention = lastRetentionEvent?.payload?.accuracy_retention_pct !== undefined
+    ? Number(lastRetentionEvent.payload.accuracy_retention_pct)
+    : (lastRetentionEvent?.payload?.accuracy_retention !== undefined
+        ? (Number(lastRetentionEvent.payload.accuracy_retention) <= 1.0
+            ? Number(lastRetentionEvent.payload.accuracy_retention) * 100
+            : Number(lastRetentionEvent.payload.accuracy_retention))
+        : undefined);
   const lastEvent = events[events.length - 1];
+  const detailRetention = runDetails?.accuracy_retention_pct;
   const measuredRetention =
-    runDetails?.accuracy_retention_pct ??
-    (lastEvent?.payload?.accuracy_retention_pct !== undefined
-      ? lastEvent.payload.accuracy_retention_pct
-      : (lastEvent?.payload?.accuracy_retention !== undefined
-          ? (lastEvent.payload.accuracy_retention <= 1.0 ? lastEvent.payload.accuracy_retention * 100 : lastEvent.payload.accuracy_retention)
-          : 100.0));
+    detailRetention !== undefined && detailRetention !== null && (isTerminal || detailRetention > 0)
+      ? detailRetention
+      : (liveRetention ?? detailRetention ?? 100.0);
   const currentParams =
     runDetails?.final_parameters ||
     lastEvent?.payload?.current_params ||

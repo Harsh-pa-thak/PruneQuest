@@ -49,9 +49,9 @@ class AutoConfigBuilder:
         if not isinstance(data, dict):
             raise ValueError(f"'{path}' must contain a configuration mapping.")
         if isinstance(data.get("benchmark"), dict):
-            return data["benchmark"].get("name", "gsm8k")
+            return data["benchmark"].get("name") or "gsm8k"
         if isinstance(data.get("evaluation"), dict):
-            return data["evaluation"].get("benchmark", "gsm8k")
+            return data["evaluation"].get("benchmark") or "gsm8k"
         return "gsm8k"
 
     @staticmethod

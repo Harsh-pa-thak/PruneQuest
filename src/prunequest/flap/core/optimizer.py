@@ -3,6 +3,7 @@ Incremental FLAP-based structured pruning optimizer with transactional rollback.
 """
 
 from typing import Dict, Any, Optional, Callable
+import json
 import os
 import math
 import time
@@ -185,9 +186,10 @@ class FLAPOptimizer:
 
         return self.importance_scores
 
-    def establish_baseline(self) -> Dict[str, Any]:
+    def establish_baseline(self, cached_baseline: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Evaluates unpruned model baseline on screening and acceptance splits.
+        Reuses a compatible cached_baseline dict when provided to skip redundant eval.
         """
         existing = self.tracker.get_baseline()
         if existing:
@@ -197,6 +199,41 @@ class FLAPOptimizer:
                 raise ValueError("Stored baseline screening loss must be finite; establish a new baseline")
             self.baseline_params = existing["params_after"]
             return existing
+
+        if cached_baseline is not None:
+            cached_loss = cached_baseline.get("screening_loss")
+            cached_acc = cached_baseline.get("baseline_accuracy", cached_baseline.get("accuracy"))
+            if (
+                cached_loss is not None
+                and isinstance(cached_loss, (int, float))
+                and math.isfinite(cached_loss)
+                and cached_acc is not None
+            ):
+                self.baseline_loss = float(cached_loss)
+                self.baseline_accuracy = float(cached_acc)
+                self.baseline_params = int(cached_baseline.get("original_parameters", self.baseline_params))
+                baseline_record = {
+                    "candidate_id": "baseline",
+                    "step_index": 0,
+                    "prune_ratio": 0.0,
+                    "params_before": self.baseline_params,
+                    "params_after": self.baseline_params,
+                    "params_removed": 0,
+                    "screening_loss": self.baseline_loss,
+                    "screening_ppl": cached_baseline.get("screening_ppl"),
+                    "accuracy": self.baseline_accuracy,
+                    "num_correct": cached_baseline.get("num_correct", 0),
+                    "sample_size": cached_baseline.get("sample_size", 0),
+                    "retention_pct": 100.0,
+                    "tokens_per_sec": 0.0,
+                    "peak_vram_gb": 0.0,
+                    "elapsed_sec": 0.0,
+                    "status": "accepted",
+                    "rejection_reason": "",
+                    "checkpoint_path": self.config.model.model_id,
+                }
+                self.tracker.log_candidate(baseline_record)
+                return baseline_record
 
         # Proxy screening baseline
         screen_res = ProxyScreeningEvaluator.evaluate_loss(
@@ -238,6 +275,64 @@ class FLAPOptimizer:
         }
         self.tracker.log_candidate(baseline_record)
         return baseline_record
+
+    @staticmethod
+    def _promote_best_checkpoint(ckpt_dir: str, best_dir: str) -> None:
+        """Atomically replace best_dir with a copy of ckpt_dir via sibling staging + backup swap."""
+        parent = os.path.dirname(best_dir)
+        os.makedirs(parent, exist_ok=True)
+        staging_dir = os.path.join(parent, ".staging_best")
+        backup_dir = os.path.join(parent, ".backup_best")
+        if os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        shutil.copytree(ckpt_dir, staging_dir)
+        had_existing = os.path.exists(best_dir)
+        if had_existing:
+            if os.path.exists(backup_dir):
+                shutil.rmtree(backup_dir, ignore_errors=True)
+            os.rename(best_dir, backup_dir)
+        try:
+            os.rename(staging_dir, best_dir)
+        except Exception:
+            if had_existing and os.path.exists(backup_dir) and not os.path.exists(best_dir):
+                os.rename(backup_dir, best_dir)
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+        else:
+            if os.path.exists(backup_dir):
+                shutil.rmtree(backup_dir, ignore_errors=True)
+
+    @staticmethod
+    def _save_flap_state(
+        ckpt_dir: str,
+        step_index: int,
+        current_ratio: float,
+        step_ratio: float,
+        active_channels: Dict[int, list],
+    ) -> None:
+        payload = {
+            "schema_version": 1,
+            "step_index": int(step_index),
+            "current_ratio": float(current_ratio),
+            "step_ratio": float(step_ratio),
+            "active_channels": {str(k): list(v) for k, v in active_channels.items()},
+        }
+        state_path = os.path.join(ckpt_dir, "flap_state.json")
+        tmp_path = f"{state_path}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        os.replace(tmp_path, state_path)
+
+    def _load_flap_state(self, ckpt_dir: str) -> Optional[Dict[str, Any]]:
+        state_path = os.path.join(ckpt_dir, "flap_state.json")
+        if not os.path.isfile(state_path):
+            return None
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        raw_channels = state.get("active_channels") or {}
+        if raw_channels:
+            self.active_channels = {int(k): list(v) for k, v in raw_channels.items()}
+        return state
 
     def optimize(self, resume: bool = True) -> Dict[str, Any]:
         """
@@ -284,12 +379,21 @@ class FLAPOptimizer:
                     current_ratio = latest_acc["prune_ratio"]
                     step_index = latest_acc["step_index"]
 
-                    plan = (
-                        PruningAllocator.allocate_uniform(self.importance_scores, current_ratio)
-                        if self.config.flap.allocation == "uniform"
-                        else PruningAllocator.allocate_global_adaptive(self.importance_scores, current_ratio)
-                    )
-                    self.active_channels = {k: list(v) for k, v in plan.keep_indices.items()}
+                    saved_state = self._load_flap_state(ckpt_path)
+                    if saved_state is not None:
+                        if "current_ratio" in saved_state:
+                            current_ratio = float(saved_state["current_ratio"])
+                        if "step_index" in saved_state:
+                            step_index = int(saved_state["step_index"])
+                        if "step_ratio" in saved_state:
+                            step_ratio = float(saved_state["step_ratio"])
+                    else:
+                        plan = (
+                            PruningAllocator.allocate_uniform(self.importance_scores, current_ratio)
+                            if self.config.flap.allocation == "uniform"
+                            else PruningAllocator.allocate_global_adaptive(self.importance_scores, current_ratio)
+                        )
+                        self.active_channels = {k: list(v) for k, v in plan.keep_indices.items()}
 
         while current_ratio < self.config.pruning.maximum_total_ratio:
             check_cancelled(self.cancel_check)
@@ -527,11 +631,12 @@ class FLAPOptimizer:
                 step_ratio *= self.config.pruning.backoff_factor
                 continue
 
-            # 6. Stage C: Checkpoint export and subprocess reload validation
-            step_index += 1
-            ckpt_name = f"accepted_step_{step_index:03d}"
+            # 6. Stage C: Export to candidate dir and run subprocess reload validation before promoting
+            next_step_index = step_index + 1
+            ckpt_name = f"accepted_step_{next_step_index:03d}"
+            staging_ckpt_name = f".candidate_step_{next_step_index:03d}"
             metadata = {
-                "step_index": step_index,
+                "step_index": next_step_index,
                 "candidate_id": cand_id,
                 "prune_ratio": target_ratio,
                 "accuracy": accept_res.accuracy,
@@ -549,18 +654,18 @@ class FLAPOptimizer:
                 {"candidate_index": evaluations_count, "checkpoint_name": ckpt_name},
                 cancel_check=self.cancel_check,
             )
-            ckpt_dir = CheckpointExporter.export_model(
+            staging_ckpt_dir = CheckpointExporter.export_model(
                 model=self.model,
                 tokenizer=self.tokenizer,
                 output_dir=self.config.output_dir,
-                checkpoint_name=ckpt_name,
+                checkpoint_name=staging_ckpt_name,
                 metadata=metadata,
             )
             gc.collect()
 
             if self.config.hardware.cpu_offload_validation:
                 reload_ok, reload_msg = CheckpointValidator.validate(
-                    ckpt_dir,
+                    staging_ckpt_dir,
                     max_new_tokens=self.config.evaluation.validation_max_tokens,
                     prompt=self.config.evaluation.validation_prompt,
                 )
@@ -568,7 +673,8 @@ class FLAPOptimizer:
                 reload_ok, reload_msg = True, "skipped"
 
             if not reload_ok:
-                # Reload validation failed
+                # Reload validation failed: clean up invalid staging export and leave step_index unchanged
+                shutil.rmtree(staging_ckpt_dir, ignore_errors=True)
                 PruningStateManager.restore_mlp_weights(self.model, backup, active_channels=self.active_channels)
                 del backup
                 gc.collect()
@@ -576,7 +682,7 @@ class FLAPOptimizer:
                     self.event_bus,
                     EventCategory.CHECKPOINT_REJECTED,
                     EventPhase.CHECKPOINT,
-                    {"candidate_index": evaluations_count, "checkpoint_path": ckpt_dir, "reason": reload_msg},
+                    {"candidate_index": evaluations_count, "checkpoint_path": "", "reason": reload_msg},
                     cancel_check=self.cancel_check,
                 )
                 emit_event(
@@ -604,7 +710,7 @@ class FLAPOptimizer:
                 )
                 rej_rec = {
                     "candidate_id": cand_id,
-                    "step_index": step_index,
+                    "step_index": next_step_index,
                     "prune_ratio": target_ratio,
                     "params_before": self.baseline_params,
                     "params_after": new_params,
@@ -613,16 +719,35 @@ class FLAPOptimizer:
                     "retention_pct": retention_pct,
                     "status": "rejected_reload",
                     "rejection_reason": f"Reload validation failed: {reload_msg}",
-                    "checkpoint_path": ckpt_dir,
+                    "checkpoint_path": "",
                 }
                 self.tracker.log_candidate(rej_rec)
                 step_ratio *= self.config.pruning.backoff_factor
                 continue
 
-            # 7. Candidate ACCEPTED!
+            # 7. Candidate ACCEPTED! Promote staging checkpoint to accepted_step_XXX
+            ckpt_dir = os.path.join(os.path.dirname(staging_ckpt_dir), ckpt_name)
+            if os.path.exists(ckpt_dir):
+                shutil.rmtree(ckpt_dir, ignore_errors=True)
+            os.rename(staging_ckpt_dir, ckpt_dir)
+            step_index = next_step_index
             del backup
             gc.collect()
             current_ratio = target_ratio
+
+            next_step_ratio = (
+                self.config.pruning.initial_step_ratio
+                if self.config.pruning.adaptive_step and retention_pct >= (self.config.pruning.retention * 100.0)
+                else step_ratio
+            )
+            self._save_flap_state(
+                ckpt_dir=ckpt_dir,
+                step_index=step_index,
+                current_ratio=current_ratio,
+                step_ratio=next_step_ratio,
+                active_channels=self.active_channels,
+            )
+
             acc_rec = {
                 "candidate_id": cand_id,
                 "step_index": step_index,
@@ -669,15 +794,12 @@ class FLAPOptimizer:
                 cancel_check=self.cancel_check,
             )
 
-            # Promote to 'best'
+            # Atomically promote to 'best'
             best_dir = os.path.join(self.config.output_dir, "checkpoints", "best")
-            if os.path.exists(best_dir):
-                shutil.rmtree(best_dir)
-            shutil.copytree(ckpt_dir, best_dir)
+            self._promote_best_checkpoint(ckpt_dir, best_dir)
 
-            # On success with retention >= threshold, continue with configured 5% increment
-            if self.config.pruning.adaptive_step and retention_pct >= (self.config.pruning.retention * 100.0):
-                step_ratio = self.config.pruning.initial_step_ratio
+            # On success with retention >= threshold, continue with configured increment
+            step_ratio = next_step_ratio
 
         best_checkpoint = self.tracker.get_best_accepted()
         return {

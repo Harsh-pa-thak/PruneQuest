@@ -134,16 +134,65 @@ class SearchController:
         self,
         split: Optional[str] = None,
         max_samples: Optional[int] = None,
+        cached_baseline: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Evaluate baseline model to establish reference performance A0 across all configured benchmarks.
+        Reuses a compatible cached_baseline dict when provided for single-benchmark runs.
         """
+        eval_split = split or self.config.benchmark.split
+        if (
+            cached_baseline is not None
+            and len(self.benchmarks) == 1
+            and cached_baseline.get("baseline_accuracy", cached_baseline.get("accuracy")) is not None
+        ):
+            b_name = next(iter(self.benchmarks))
+            cached_acc = float(cached_baseline.get("baseline_accuracy", cached_baseline.get("accuracy")))
+            cached_params = int(cached_baseline.get("original_parameters", 0))
+            if cached_params <= 0:
+                self.adapter.load()
+                cached_params = self.adapter.get_metadata().total_params
+            cached_total = int(cached_baseline.get("sample_size", 0))
+            cached_correct = int(cached_baseline.get("num_correct", round(cached_acc * cached_total)))
+            self.baseline_params = cached_params
+            self.baseline_accuracy = cached_acc
+            self.baselines[b_name] = EvaluationResult(
+                total=cached_total,
+                correct=cached_correct,
+                accuracy=cached_acc,
+            )
+            root_record = {
+                "iteration_id": "baseline",
+                "parent_id": "root",
+                "pruning_type": "none",
+                "operation_description": f"Cached unpruned baseline for {b_name}",
+                "params_before": cached_params,
+                "params_after": cached_params,
+                "params_removed": 0,
+                "param_retention_pct": 100.0,
+                "stage": eval_split,
+                "sample_size": cached_total,
+                "num_correct": cached_correct,
+                "accuracy": cached_acc,
+                "accuracy_ci_lower": cached_acc,
+                "accuracy_ci_upper": cached_acc,
+                "accuracy_retention_pct": 100.0,
+                "tokens_per_sec": 0.0,
+                "peak_vram_gb": 0.0,
+                "elapsed_time_sec": 0.0,
+                "status": "baseline",
+                "checkpoint_path": self.config.model.model_id,
+            }
+            self.tracker.log_iteration(root_record)
+            self.accepted_checkpoints.append(root_record)
+            self.tracker.update_pareto_frontier(self.accepted_checkpoints)
+            return root_record
+
         clean_gpu_memory(self.adapter.device)
         model, tokenizer = self.adapter.load()
         meta = self.adapter.get_metadata()
         self.baseline_params = meta.total_params
 
-        eval_split = split or self.config.benchmark.split
         eval_samples = max_samples if max_samples is not None else self._get_split_samples(eval_split)
 
         combined_scores = []

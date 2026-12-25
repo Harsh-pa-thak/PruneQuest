@@ -5,8 +5,8 @@ path traversal checks, and token sanitization.
 """
 
 from ipaddress import ip_address
-from pathlib import Path
 import re
+from pathlib import Path
 from typing import Set, Optional
 from urllib.parse import urlsplit
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -88,20 +88,44 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+_NON_SECRET_KEY_TOKENS = (
+    "max_new_tokens",
+    "max_tokens",
+    "total_tokens",
+    "valid_tokens",
+    "tokens_per_sec",
+    "num_tokens",
+    "cache_key",
+    "key_value_heads",
+    "tokenizer",
+    "token_count",
+)
+_SECRET_STRING_RE = re.compile(r"\bhf_[A-Za-z0-9]{16,}\b")
+
+
 def sanitize_sensitive_data(obj: any) -> any:
     """
-    Recursively strips or masks sensitive environment secrets like HF_TOKEN.
+    Recursively strips or masks sensitive environment secrets like HF_TOKEN
+    without clobbering benign telemetry keys (e.g., tokens_per_sec, max_new_tokens).
     """
     if isinstance(obj, dict):
         cleaned = {}
         for k, v in obj.items():
-            if any(secret in k.lower() for secret in ("token", "secret", "password", "key")):
+            kl = k.lower()
+            is_benign = any(b in kl for b in _NON_SECRET_KEY_TOKENS)
+            is_secret = (
+                not is_benign
+                and any(secret in kl for secret in ("token", "secret", "password", "api_key", "auth", "key"))
+            )
+            if is_secret:
                 cleaned[k] = "[REDACTED]"
             else:
                 cleaned[k] = sanitize_sensitive_data(v)
         return cleaned
     elif isinstance(obj, list):
         return [sanitize_sensitive_data(x) for x in obj]
+    elif isinstance(obj, str):
+        return _SECRET_STRING_RE.sub("[REDACTED]", obj)
     return obj
 
 

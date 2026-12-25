@@ -279,9 +279,11 @@ class NativeBenchmark(BaseBenchmark):
         if self._loaded_samples is not None:
             if explicit_request:
                 if self._loaded_cache_key == cache_key:
+                    self.data_splits = self._loaded_samples
                     return self._loaded_samples
             else:
                 # Parameterless call: return active cache regardless of key
+                self.data_splits = self._loaded_samples
                 return self._loaded_samples
 
         source = self.spec.dataset.source.lower()
@@ -348,6 +350,7 @@ class NativeBenchmark(BaseBenchmark):
                         "test": test_samples,
                         "full": calib_samples + screen_samples + dev_samples,
                     }
+                    self.data_splits = self._loaded_samples
                     self._loaded_cache_key = cache_key
                     return self._loaded_samples
 
@@ -418,6 +421,7 @@ class NativeBenchmark(BaseBenchmark):
             "test": samples[dev_end:],
             "full": samples,
         }
+        self.data_splits = self._loaded_samples
         self._loaded_cache_key = cache_key
         return self._loaded_samples
 
@@ -454,11 +458,18 @@ class NativeBenchmark(BaseBenchmark):
         tokenizer: PreTrainedTokenizer,
         samples: List[BenchmarkSample],
         device: str,
+        progress_callback: Optional[Any] = None,
     ) -> EvaluationResult:
         import time
+        import torch.nn.functional as F
+
         start_time = time.time()
         prompts = [self.format_prompt(tokenizer, s) for s in samples]
         curr_bs = max(1, int(getattr(self, "batch_size", 1) or 1))
+        tok_max_len = getattr(tokenizer, "model_max_length", 2048)
+        if not isinstance(tok_max_len, int) or tok_max_len <= 0 or tok_max_len > 16384:
+            tok_max_len = 2048
+        max_length = int(getattr(self.spec.generation, "max_length", None) or min(tok_max_len, 2048))
         total_nll = 0.0
         total_tokens = 0
         records: List[Dict[str, Any]] = []
@@ -473,31 +484,78 @@ class NativeBenchmark(BaseBenchmark):
             while idx < len(prompts):
                 chunk_prompts = prompts[idx:idx + curr_bs]
                 chunk_samples = samples[idx:idx + curr_bs]
+                full_texts = [
+                    f"{p}\n{s.gold_answer}" if s.gold_answer else p
+                    for p, s in zip(chunk_prompts, chunk_samples)
+                ]
                 try:
-                    enc = tokenizer(chunk_prompts, return_tensors="pt", padding=True, truncation=True).to(device)
+                    enc = tokenizer(
+                        full_texts,
+                        return_tensors="pt",
+                        padding=True,
+                        truncation=True,
+                        max_length=max_length,
+                    ).to(device)
                     input_ids = enc["input_ids"]
                     attention_mask = enc["attention_mask"]
                     labels = input_ids.clone()
                     labels[attention_mask == 0] = -100
+
+                    # Mask prompt tokens when a gold target continuation is provided.
+                    for row_i, (p, s) in enumerate(zip(chunk_prompts, chunk_samples)):
+                        if s.gold_answer:
+                            p_enc = tokenizer(
+                                p,
+                                return_tensors="pt",
+                                truncation=True,
+                                max_length=max_length,
+                            )
+                            p_len = min(int(p_enc["input_ids"].shape[1]), int(labels.shape[1]))
+                            if p_len > 0:
+                                labels[row_i, :p_len] = -100
+
                     with torch.inference_mode():
-                        outputs = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
-                    valid_tokens = int((labels[:, 1:] != -100).sum().item()) if input_ids.shape[1] > 1 else 0
-                    if valid_tokens > 0:
-                        batch_loss = float(outputs.loss.item())
-                        total_nll += batch_loss * valid_tokens
-                        total_tokens += valid_tokens
-                        batch_ppl = math.exp(min(batch_loss, 50.0))
+                        outputs = model(input_ids=input_ids, attention_mask=attention_mask)
+                    logits = outputs.logits
+                    if input_ids.shape[1] > 1:
+                        shift_logits = logits[:, :-1, :].contiguous()
+                        shift_labels = labels[:, 1:].contiguous()
+                        token_losses = F.cross_entropy(
+                            shift_logits.view(-1, shift_logits.size(-1)),
+                            shift_labels.view(-1),
+                            ignore_index=-100,
+                            reduction="none",
+                        ).view(shift_labels.shape)
+                        valid_mask = shift_labels != -100
                     else:
-                        batch_ppl = 0.0
-                    for s, p in zip(chunk_samples, chunk_prompts):
+                        token_losses = None
+                        valid_mask = None
+
+                    for row_i, (s, p) in enumerate(zip(chunk_samples, chunk_prompts)):
+                        if token_losses is not None and valid_mask is not None:
+                            row_valid = int(valid_mask[row_i].sum().item())
+                            row_nll = float((token_losses[row_i] * valid_mask[row_i]).sum().item())
+                        else:
+                            row_valid = 0
+                            row_nll = 0.0
+                        if row_valid > 0:
+                            sample_loss = row_nll / row_valid
+                            sample_ppl = math.exp(min(sample_loss, 50.0))
+                            total_nll += row_nll
+                            total_tokens += row_valid
+                        else:
+                            sample_ppl = 0.0
                         records.append({
                             "sample_id": s.id,
                             "prompt": p,
                             "gold_answer": s.gold_answer,
-                            "perplexity": batch_ppl,
+                            "perplexity": sample_ppl,
+                            "valid_tokens": row_valid,
                             "is_correct": True,
                         })
                     idx += len(chunk_prompts)
+                    if progress_callback is not None:
+                        progress_callback({"completed": idx, "total": len(samples)})
                 except RuntimeError as exc:
                     if curr_bs > 1 and "out of memory" in str(exc).lower():
                         clean_gpu_memory(device)
@@ -530,6 +588,7 @@ class NativeBenchmark(BaseBenchmark):
         split_name: str = "smoke",
         max_samples: Optional[int] = 16,
         device: str = "cuda:0",
+        progress_callback: Optional[Any] = None,
     ) -> EvaluationResult:
         data = self.load_data()
         if split_name not in data or not data[split_name]:
@@ -546,7 +605,7 @@ class NativeBenchmark(BaseBenchmark):
         model.eval()
 
         if self.spec.scoring.metric.lower() == "perplexity" or self.spec.task.type.lower() == "perplexity":
-            return self._evaluate_perplexity(model, tokenizer, samples, device)
+            return self._evaluate_perplexity(model, tokenizer, samples, device, progress_callback=progress_callback)
 
         correct = 0
         records = []
@@ -566,7 +625,9 @@ class NativeBenchmark(BaseBenchmark):
             oom_backoff=True,
         )
         total_tokens = 0
-        for s, prompt, (gen_text, num_toks, _) in zip(samples, prompts, gen_outputs):
+        for completed_idx, (s, prompt, (gen_text, num_toks, _)) in enumerate(
+            zip(samples, prompts, gen_outputs), start=1
+        ):
             total_tokens += num_toks
             is_corr = self._score(gen_text, s.gold_answer)
             if is_corr:
@@ -579,6 +640,8 @@ class NativeBenchmark(BaseBenchmark):
                 "generated_text": gen_text,
                 "is_correct": is_corr,
             })
+            if progress_callback is not None:
+                progress_callback({"completed": completed_idx, "total": len(samples), "correct": correct})
 
         total = len(samples)
         acc = (correct / total) if total > 0 else 0.0
@@ -618,22 +681,40 @@ class NativeBenchmark(BaseBenchmark):
                     "Install it via 'pip install math-verify' or specify an alternative metric with --metric (e.g., numeric_exact_match, exact_match)."
                 )
             try:
-                pred_p = parse(prediction)
-                gold_p = parse(gold)
-                return bool(verify(gold_p, pred_p))
+                from prunequest.benchmarks.scoring import verify_gsm8k_answer
+                is_corr, _, _ = verify_gsm8k_answer(prediction, gold)
+                return is_corr
             except Exception:
-                return False
+                try:
+                    pred_p = parse(prediction)
+                    gold_p = parse(gold)
+                    return bool(verify(gold_p, pred_p))
+                except Exception:
+                    return False
         elif metric == "multiple_choice":
             pred_c = prediction.strip().upper()
             gold_c = gold.strip().upper()
             if pred_c == gold_c:
                 return True
             if len(gold_c) == 1 and gold_c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                explicit_patterns = (
+                    r"(?:FINAL\s+ANSWER|ANSWER|OPTION|CHOICE)\s*(?:IS|:)\s*\(?([A-Z])\)?(?:\b|$)",
+                    r"(?:CHOOSE|SELECT|PICK)\s+(?:OPTION\s+|CHOICE\s+)?\(?([A-Z])\)?(?:\b|$)",
+                )
+                for pat in explicit_patterns:
+                    matches = re.findall(pat, pred_c)
+                    if matches:
+                        return matches[-1] == gold_c
+                lead_match = re.match(r"^\(?([A-Z])\)?(?:[.):\s]|$)", pred_c)
+                if lead_match:
+                    return lead_match.group(1) == gold_c
                 matches = re.findall(r"\b([A-Z])\b", pred_c)
-                if matches and matches[-1] == gold_c:
-                    return True
+                if len(matches) == 1:
+                    return matches[0] == gold_c
             return False
-        elif metric == "regex" and self.spec.scoring.regex_pattern:
+        elif metric == "regex":
+            if not self.spec.scoring.regex_pattern:
+                raise BenchmarkError("Scorer 'regex' requires a non-empty scoring.regex_pattern.")
             m = re.search(self.spec.scoring.regex_pattern, prediction)
             if m:
                 extracted = m.group(1) if m.groups() else m.group(0)

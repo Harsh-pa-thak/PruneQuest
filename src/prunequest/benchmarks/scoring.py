@@ -151,7 +151,7 @@ def verify_gsm8k_answer(prediction_text: str, gold_str: str) -> Tuple[bool, str,
         verification_text = rf"\boxed{{{boxed}}}"
     else:
         candidate = None
-        verification_text = prediction_text
+        verification_text = ""
 
     if HAS_MATH_VERIFY and verification_text:
         try:
@@ -173,15 +173,24 @@ def verify_gsm8k_answer(prediction_text: str, gold_str: str) -> Tuple[bool, str,
         return cleaned.lower() == gold_cleaned.lower(), extracted, gold_cleaned
 
     # Check explicit prose declarations when there is no answer delimiter.
+    ans_expr = r"([\$]?-?\d+(?:,\d+)*(?:\.\d+)?|\$?-?\d+/\d+|\\frac\{[^}]+\}\{[^}]+\})"
     patterns = [
-        r"(?:the\s+answer\s+is|final\s+answer\s+is|total\s+is|result\s+is)[\s:]*([\$]?-?\d+(?:,\d+)*(?:\.\d+)?|\$?-?\d+/\d+)",
-        r"(?:equals|equal\s+to)[\s:]*([\$]?-?\d+(?:,\d+)*(?:\.\d+)?|\$?-?\d+/\d+)\s*\.?\s*$",
+        rf"(?:the\s+answer\s+is|final\s+answer\s+is|total\s+is|result\s+is)[\s:]*{ans_expr}",
+        rf"(?:equals|equal\s+to)[\s:]*{ans_expr}\s*\.?\s*$",
     ]
     for pattern in patterns:
         matches = re.findall(pattern, prediction_text, flags=re.IGNORECASE)
         if matches:
             last_match = matches[-1]
             cand = clean_math_answer(last_match)
+            if HAS_MATH_VERIFY:
+                try:
+                    parsed = mv_parse(last_match)
+                    parsed_gold = mv_parse(gold_cleaned)
+                    if parsed and parsed_gold and mv_verify(parsed_gold, parsed):
+                        return True, str(parsed[-1]), gold_cleaned
+                except Exception:
+                    pass
             cand_val = parse_numeric_value(cand)
             gold_val = parse_numeric_value(gold_cleaned)
             if cand_val is not None and gold_val is not None:
@@ -189,6 +198,18 @@ def verify_gsm8k_answer(prediction_text: str, gold_str: str) -> Tuple[bool, str,
                     return True, cand, gold_cleaned
             if cand.strip().lower() == gold_cleaned.strip().lower():
                 return True, cand, gold_cleaned
+            return False, cand, gold_cleaned
+
+    # Only fall back to math_verify on a bare single-line answer expression (never a full trace).
+    stripped = prediction_text.strip()
+    if HAS_MATH_VERIFY and stripped and "\n" not in stripped and len(stripped) <= 32:
+        try:
+            parsed = mv_parse(stripped)
+            parsed_gold = mv_parse(gold_cleaned)
+            if parsed and parsed_gold and mv_verify(parsed_gold, parsed):
+                return True, str(parsed[-1]), gold_cleaned
+        except Exception:
+            pass
 
     # Avoid broad regex matching that marks answers correct merely because a number appears in reasoning
     return False, "", gold_cleaned

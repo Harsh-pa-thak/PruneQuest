@@ -8,6 +8,7 @@ live event streaming, robust interruption recovery, and independent reload verif
 from dataclasses import dataclass
 import json
 import logging
+import math
 import os
 import shutil
 import sys
@@ -313,6 +314,7 @@ class UnifiedOptimizer:
             raw_res: Dict[str, Any] = {}
             best_ckpt_source: Optional[str] = None
             interrupted = False
+            baseline_cache_info: Optional[Dict[str, Any]] = None
 
             try:
                 if cancel_check:
@@ -324,8 +326,71 @@ class UnifiedOptimizer:
                     if cancel_check():
                         raise KeyboardInterrupt("Optimization cancelled by user request.")
                 # Step 3: Strategy Execution with Event Logging
+                b_cache = None
+                b_key = None
+                cached_baseline: Optional[Dict[str, Any]] = None
+                if cache_baseline and resume_run_id is None:
+                    from prunequest.benchmarks.cache import BaselineCache
+
+                    b_cache = BaselineCache()
+                    bench_cfg = getattr(cfg, "benchmark", None)
+                    eval_cfg = getattr(cfg, "evaluation", None)
+                    cal_cfg = getattr(cfg, "calibration", None)
+                    b_split = getattr(bench_cfg, "split", "dev") if bench_cfg is not None else "dev"
+                    b_max_new = (
+                        getattr(bench_cfg, "max_new_tokens", None)
+                        or getattr(eval_cfg, "max_new_tokens", 512)
+                    )
+                    b_seed = getattr(bench_cfg, "seed", None)
+                    if b_seed is None:
+                        b_seed = getattr(cal_cfg, "seed", 42)
+                    b_max_samples = (
+                        getattr(bench_cfg, "dev_size", None)
+                        or getattr(eval_cfg, "acceptance_samples", None)
+                        or getattr(cal_cfg, "acceptance_samples", None)
+                    )
+                    b_key = BaselineCache.build_key(
+                        model_id=model,
+                        model_revision=BaselineCache.resolve_model_revision(model),
+                        tokenizer_id=model,
+                        benchmark=benchmark,
+                        split=b_split,
+                        scorer=metric or "default",
+                        max_new_tokens=b_max_new,
+                        do_sample=False,
+                        temperature=0.0,
+                        max_samples=b_max_samples,
+                        seed=b_seed,
+                        dataset_fingerprint=BaselineCache.fingerprint_file_or_value(dataset),
+                        eval_params={
+                            "strategy": resolved_strat.value,
+                            "preset": preset_cfg.name,
+                            "input_column": input_column,
+                            "target_column": target_column,
+                            "calibration_dataset": BaselineCache.fingerprint_file_or_value(calibration_dataset),
+                            "calibration_samples": getattr(cal_cfg, "calibration_samples", None),
+                            "screening_samples": getattr(cal_cfg, "screening_samples", getattr(bench_cfg, "screening_size", None)),
+                            "acceptance_samples": b_max_samples,
+                            "benchmark_constraints": benchmark_constraints,
+                        },
+                    )
+                    raw_cached = b_cache.get(b_key)
+                    if isinstance(raw_cached, dict):
+                        needs_screening = resolved_strat in (PruningStrategy.JOINT, PruningStrategy.FLAP)
+                        has_acc = raw_cached.get("baseline_accuracy") is not None
+                        s_loss = raw_cached.get("screening_loss")
+                        has_loss = isinstance(s_loss, (int, float)) and math.isfinite(s_loss) and s_loss >= 0.0
+                        if has_acc and (not needs_screening or has_loss):
+                            cached_baseline = raw_cached
+                    baseline_cache_info = {
+                        "enabled": True,
+                        "cache_key": b_key,
+                        "cache_hit": cached_baseline is not None,
+                    }
+
                 event_bus.emit(EventCategory.MODEL_LOADING_STARTED, EventPhase.MODEL_LOADING)
 
+                baseline_rec: Optional[Dict[str, Any]] = None
                 if resolved_strat == PruningStrategy.JOINT:
                     from prunequest.sweep.optimizer import JointIncrementalOptimizer
                     optimizer = JointIncrementalOptimizer(cfg, event_bus=event_bus, cancel_check=cancel_check)
@@ -336,7 +401,7 @@ class UnifiedOptimizer:
                         {"total_params": optimizer.baseline_params},
                     )
                     event_bus.emit(EventCategory.BASELINE_STARTED, EventPhase.BASELINE)
-                    optimizer.run_baseline()
+                    baseline_rec = optimizer.run_baseline(cached_baseline=cached_baseline)
                     event_bus.emit(
                         EventCategory.BASELINE_COMPLETED,
                         EventPhase.BASELINE,
@@ -364,7 +429,7 @@ class UnifiedOptimizer:
                         {"total_params": optimizer.baseline_params},
                     )
                     event_bus.emit(EventCategory.BASELINE_STARTED, EventPhase.BASELINE)
-                    optimizer.establish_baseline()
+                    baseline_rec = optimizer.establish_baseline(cached_baseline=cached_baseline)
                     event_bus.emit(
                         EventCategory.BASELINE_COMPLETED,
                         EventPhase.BASELINE,
@@ -404,7 +469,7 @@ class UnifiedOptimizer:
                     event_bus.emit(EventCategory.BASELINE_STARTED, EventPhase.BASELINE)
                     baseline = controller.tracker.get_baseline() if resume_run_id is not None else None
                     if baseline is None and controller.baseline_accuracy is None:
-                        controller.run_baseline()
+                        baseline_rec = controller.run_baseline(cached_baseline=cached_baseline)
                     event_bus.emit(
                         EventCategory.BASELINE_COMPLETED,
                         EventPhase.BASELINE,
@@ -427,6 +492,22 @@ class UnifiedOptimizer:
 
                 else:
                     raise ValueError(f"Unknown strategy: '{resolved_strat}'")
+
+                if b_cache is not None and b_key is not None and cached_baseline is None:
+                    cache_payload: Dict[str, Any] = {
+                        "baseline_accuracy": float(base_acc),
+                        "original_parameters": int(orig_params),
+                    }
+                    if isinstance(baseline_rec, dict):
+                        if baseline_rec.get("screening_loss") is not None:
+                            cache_payload["screening_loss"] = float(baseline_rec["screening_loss"])
+                        if baseline_rec.get("screening_ppl") is not None:
+                            cache_payload["screening_ppl"] = float(baseline_rec["screening_ppl"])
+                        if baseline_rec.get("sample_size") is not None:
+                            cache_payload["sample_size"] = int(baseline_rec["sample_size"])
+                        if baseline_rec.get("num_correct") is not None:
+                            cache_payload["num_correct"] = int(baseline_rec["num_correct"])
+                    b_cache.set(b_key, cache_payload)
 
             except KeyboardInterrupt:
                 interrupted = True
@@ -535,16 +616,25 @@ class UnifiedOptimizer:
                     rec_splits = rec_bench.load_data()
                     rec_samples = rec_splits.get("recovery_reserved") or rec_splits.get("calibration") or []
                     if rec_samples:
-                        rec_tok = AutoTokenizer.from_pretrained(canonical_best, trust_remote_code=False)
-                        rec_model = AutoModelForCausalLM.from_pretrained(canonical_best, trust_remote_code=False)
-                        rec_cfg = RecoveryConfig(enabled=True, method=recover_method, max_steps=recover_steps)
-                        rec_res = RecoveryTrainer.recover(
-                            model=rec_model,
-                            tokenizer=rec_tok,
-                            samples=rec_samples,
-                            config=rec_cfg,
-                            device=resolved_dev,
-                        )
+                        trust_rc = bool(getattr(getattr(cfg, "model", None), "trust_remote_code", False))
+                        rec_tok = AutoTokenizer.from_pretrained(canonical_best, trust_remote_code=trust_rc)
+                        rec_model = AutoModelForCausalLM.from_pretrained(canonical_best, trust_remote_code=trust_rc)
+                        teacher_model = None
+                        try:
+                            if recover_method.strip().lower() == "distillation":
+                                teacher_model = AutoModelForCausalLM.from_pretrained(model, trust_remote_code=trust_rc)
+                            rec_cfg = RecoveryConfig(enabled=True, method=recover_method, max_steps=recover_steps)
+                            rec_res = RecoveryTrainer.recover(
+                                model=rec_model,
+                                tokenizer=rec_tok,
+                                samples=rec_samples,
+                                config=rec_cfg,
+                                teacher_model=teacher_model,
+                                device=resolved_dev,
+                            )
+                        finally:
+                            if teacher_model is not None:
+                                del teacher_model
                         CheckpointExporter.export_model(
                             model=rec_res.model,
                             tokenizer=rec_tok,
@@ -624,30 +714,6 @@ class UnifiedOptimizer:
                     )
                 except Exception as p_exc:
                     perf_summary = {"error": str(p_exc)}
-
-            baseline_cache_info: Optional[Dict[str, Any]] = None
-            if cache_baseline and not interrupted:
-                from prunequest.benchmarks.cache import BaselineCache
-                b_cache = BaselineCache()
-                b_key = BaselineCache.build_key(
-                    model_id=model,
-                    model_revision=None,
-                    tokenizer_id=model,
-                    benchmark=benchmark,
-                    split=getattr(getattr(cfg, "benchmark", None), "split", "dev"),
-                    scorer=metric or "default",
-                    max_new_tokens=getattr(getattr(cfg, "benchmark", None), "max_new_tokens", 512),
-                    do_sample=False,
-                    temperature=0.0,
-                    max_samples=None,
-                    seed=getattr(getattr(cfg, "benchmark", None), "seed", 42),
-                )
-                cached = b_cache.get(b_key)
-                if cached is not None:
-                    baseline_cache_info = {"enabled": True, "cache_key": b_key, "cache_hit": True}
-                else:
-                    b_cache.set(b_key, {"baseline_accuracy": base_acc, "original_parameters": int(orig_params)})
-                    baseline_cache_info = {"enabled": True, "cache_key": b_key, "cache_hit": False}
 
             # Step 5: Save manifest.json (Schema v2) and results.json
             params_pruned = max(0, int(orig_params - final_params))

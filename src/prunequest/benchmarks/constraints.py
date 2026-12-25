@@ -3,6 +3,7 @@ Metric specifications and multi-benchmark retention constraints.
 """
 
 from dataclasses import dataclass
+import math
 from typing import Dict, Any, Optional, Tuple
 from prunequest.benchmarks.base import EvaluationResult
 from prunequest.datasets.scorers import ScorerRegistry
@@ -30,6 +31,10 @@ class MetricSpec:
         """
         Evaluate if candidate metric value satisfies retention constraints against baseline.
         """
+        if not math.isfinite(candidate_val) or not math.isfinite(baseline_val):
+            return False, (
+                f"{self.name} produced non-finite score (candidate={candidate_val}, baseline={baseline_val})"
+            )
         if self.higher_is_better:
             # For higher-is-better (e.g. accuracy: candidate >= baseline * retention)
             if self.min_threshold is not None and candidate_val < self.min_threshold:

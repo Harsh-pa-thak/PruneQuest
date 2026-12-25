@@ -63,6 +63,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
 
   // Preflight Planning State
   const [preflightPlan, setPreflightPlan] = useState<PreflightResponse | null>(null);
+  const [preflightError, setPreflightError] = useState<string | null>(null);
   const [preflightLoading, setPreflightLoading] = useState<boolean>(false);
   const [starting, setStarting] = useState<boolean>(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -112,6 +113,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
     const hasInputs = Boolean(modelId.trim()) &&
       (benchmarkSource === 'native' || Boolean(customDataset.trim()));
     setPreflightPlan(null);
+    setPreflightError(null);
     setPreflightLoading(hasInputs);
     if (!hasInputs) return;
 
@@ -138,9 +140,15 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           benchmark_constraints: extraConstraints.length > 0 ? extraConstraints : undefined,
         };
         const plan = await runPreflight(req, controller.signal);
-        if (!controller.signal.aborted) setPreflightPlan(plan);
+        if (!controller.signal.aborted) {
+          setPreflightPlan(plan);
+          setPreflightError(null);
+        }
       } catch (e: any) {
-        if (!controller.signal.aborted) console.error('Preflight error:', e);
+        if (!controller.signal.aborted) {
+          setPreflightPlan(null);
+          setPreflightError(e.message || 'Preflight validation failed.');
+        }
       } finally {
         if (!controller.signal.aborted) setPreflightLoading(false);
       }
@@ -216,6 +224,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   const isFormValid =
     modelId.trim().length > 0 &&
     (benchmarkSource === 'native' || customDatasetReady) &&
+    !preflightError &&
     (!preflightPlan || preflightPlan.valid);
 
   return (
@@ -559,6 +568,11 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
         </fieldset>
 
         {/* Step 5: Live Preflight Plan Card */}
+        {preflightError && (
+          <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 text-xs text-rose-800">
+            <span className="font-semibold">Preflight check failed:</span> {preflightError}
+          </div>
+        )}
         {preflightPlan && (
           <div className="bg-surface-100 border border-surface-border rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between">

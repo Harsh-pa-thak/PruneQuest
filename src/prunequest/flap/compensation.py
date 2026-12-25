@@ -24,9 +24,9 @@ class BiasCompensator:
         if not prune_indices:
             return None
 
-        # Sliced weights and means for pruned indices
-        w_pruned = w_down[:, prune_indices]  # [hidden_size, len(prune_indices)]
-        mean_pruned = mean[prune_indices]    # [len(prune_indices)]
+        # Compute in float32 on weight device to avoid bf16/fp16 vs fp32 or CPU/CUDA mismatches.
+        w_pruned = w_down[:, prune_indices].to(dtype=torch.float32)  # [hidden_size, len(prune_indices)]
+        mean_pruned = mean[prune_indices].to(device=w_pruned.device, dtype=torch.float32)  # [len(prune_indices)]
 
         # Delta b: [hidden_size]
         delta_b = torch.matmul(w_pruned, mean_pruned)

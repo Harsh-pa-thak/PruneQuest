@@ -90,10 +90,18 @@ class EventLogger:
                 self._file.flush()
 
     def close(self):
-        with self._lock:
-            if self._file and not self._file.closed:
-                self._file.flush()
-                self._file.close()
+        lock = getattr(self, "_lock", None)
+        f = getattr(self, "_file", None)
+        if f is None:
+            return
+        if lock is not None:
+            with lock:
+                if not f.closed:
+                    f.flush()
+                    f.close()
+        elif not f.closed:
+            f.flush()
+            f.close()
 
     def __del__(self):
         self.close()

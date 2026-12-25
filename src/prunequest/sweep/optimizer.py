@@ -6,6 +6,7 @@ Implements multi-fidelity joint width & depth pruning with adaptive fallback and
 from typing import Dict, Any, Optional, List, Callable
 import os
 import math
+import shutil
 import time
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizer, AutoModelForCausalLM
@@ -139,6 +140,8 @@ class JointIncrementalOptimizer:
         self.current_flap_ratio: float = config.pruning.initial_flap_ratio
         self.total_flap_ratio_applied: float = 0.0
         self.total_blocks_removed: int = 0
+        self.total_attention_prunes: int = 0
+        self.attention_head_geometry: Dict[int, Dict[str, int]] = {}
         self.consecutive_block_failures: int = 0
         self.block_pruning_exhausted: bool = False
         self.failed_block_indices: set[int] = set()
@@ -201,7 +204,7 @@ class JointIncrementalOptimizer:
 
         self.baseline_params = sum(p.numel() for p in self.model.parameters())
 
-    def run_baseline(self) -> Dict[str, Any]:
+    def run_baseline(self, cached_baseline: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Establishes the unpruned baseline for loss and the configured benchmark."""
         existing = self.tracker.get_baseline()
         if existing and (existing.get("screening_loss") is None or not math.isfinite(existing["screening_loss"])):
@@ -211,6 +214,39 @@ class JointIncrementalOptimizer:
             self.baseline_loss = existing.get("screening_loss", 0.0)
             self.baseline_params = existing.get("params_after", self.baseline_params)
             return existing
+
+        if cached_baseline is not None:
+            cached_loss = cached_baseline.get("screening_loss")
+            cached_acc = cached_baseline.get("baseline_accuracy", cached_baseline.get("accuracy"))
+            if (
+                cached_loss is not None
+                and isinstance(cached_loss, (int, float))
+                and math.isfinite(cached_loss)
+                and cached_loss >= 0.0
+                and cached_acc is not None
+            ):
+                self.baseline_loss = float(cached_loss)
+                self.baseline_accuracy = float(cached_acc)
+                self.baseline_params = int(cached_baseline.get("original_parameters", self.baseline_params))
+                record = {
+                    "trial_id": "baseline",
+                    "iteration": 0,
+                    "action_type": "baseline",
+                    "parent_id": "none",
+                    "params_before": self.baseline_params,
+                    "params_after": self.baseline_params,
+                    "params_removed": 0,
+                    "param_retention_pct": 100.0,
+                    "screening_loss": self.baseline_loss,
+                    "accuracy": self.baseline_accuracy,
+                    "accuracy_retention_pct": 100.0,
+                    "status": "accepted",
+                    "rejection_reason": "",
+                    "checkpoint_path": "unpruned_baseline",
+                    "elapsed_time_sec": 0.0,
+                }
+                self.tracker.log_trial(record)
+                return record
 
         dev = self.config.model.device
 
@@ -298,23 +334,53 @@ class JointIncrementalOptimizer:
         self.cached_flap_scores = aligned_scores
         self.profiles_valid = True
 
+    def _get_flap_bias_kwargs(self) -> Dict[str, Any]:
+        """Forward activation means into Joint MLP slicing when bias compensation is enabled."""
+        if self.config.flap.compensation != "bias" or not self.cached_flap_stats:
+            return {"means": None, "apply_bias_compensation": False}
+        means = {
+            l_idx: st.mean
+            for l_idx, st in self.cached_flap_stats.items()
+            if hasattr(st, "mean") and st.mean is not None
+        }
+        return {"means": means or None, "apply_bias_compensation": bool(means)}
+
+    def _snapshot_attention_head_geometry(self) -> Dict[int, Dict[str, int]]:
+        geom: Dict[int, Dict[str, int]] = {}
+        if self.model is None:
+            return geom
+        for idx, layer in enumerate(JointStateManager.get_layers(self.model)):
+            attn = getattr(layer, "self_attn", None)
+            if attn is None:
+                continue
+            q_heads = getattr(attn, "num_heads", getattr(self.model.config, "num_attention_heads", 0))
+            kv_heads = getattr(attn, "num_key_value_heads", getattr(self.model.config, "num_key_value_heads", q_heads))
+            geom[idx] = {"num_heads": int(q_heads), "num_key_value_heads": int(kv_heads)}
+        return geom
+
     def _save_joint_state(self, ckpt_path: Optional[str]) -> None:
-        """Persist exact surviving layer/channel mappings alongside accepted checkpoint (#77)."""
+        """Persist exact surviving layer/channel/attention mappings alongside accepted checkpoint (#77, #142)."""
         if not ckpt_path or not os.path.isdir(ckpt_path):
             return
         import json
+        self.attention_head_geometry = self._snapshot_attention_head_geometry()
         state_payload = {
-            "schema_version": 1,
+            "schema_version": 2,
             "total_blocks_removed": self.total_blocks_removed,
             "total_flap_ratio_applied": self.total_flap_ratio_applied,
+            "total_attention_prunes": self.total_attention_prunes,
             "current_flap_ratio": self.current_flap_ratio,
             "active_channels": {str(k): list(v) for k, v in self.active_channels.items()},
+            "attention_head_geometry": {str(k): dict(v) for k, v in self.attention_head_geometry.items()},
         }
-        with open(os.path.join(ckpt_path, "joint_state.json"), "w", encoding="utf-8") as f:
+        state_path = os.path.join(ckpt_path, "joint_state.json")
+        tmp_path = f"{state_path}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(state_payload, f, indent=2)
+        os.replace(tmp_path, state_path)
 
     def _load_joint_state(self, ckpt_path: str) -> bool:
-        """Restore exact layer/channel mappings from joint_state.json if available (#77)."""
+        """Restore exact layer/channel/attention mappings from joint_state.json if available (#77, #142)."""
         import json
         state_path = os.path.join(ckpt_path, "joint_state.json")
         if not os.path.isfile(state_path):
@@ -323,10 +389,13 @@ class JointIncrementalOptimizer:
             state = json.load(f)
         self.total_blocks_removed = int(state.get("total_blocks_removed", self.total_blocks_removed))
         self.total_flap_ratio_applied = float(state.get("total_flap_ratio_applied", self.total_flap_ratio_applied))
+        self.total_attention_prunes = int(state.get("total_attention_prunes", self.total_attention_prunes))
         if "current_flap_ratio" in state:
             self.current_flap_ratio = float(state["current_flap_ratio"])
         raw_channels = state.get("active_channels") or {}
         self.active_channels = {int(k): list(v) for k, v in raw_channels.items()}
+        raw_attn = state.get("attention_head_geometry") or {}
+        self.attention_head_geometry = {int(k): dict(v) for k, v in raw_attn.items()}
         return True
 
     def _record_block_failure(self, block_idx: Optional[int]) -> None:
@@ -718,7 +787,11 @@ class JointIncrementalOptimizer:
 
                 # Apply joint candidate in-memory
                 JointStateManager.apply_joint_candidate(
-                    self.model, joint_cand.block_idx, joint_cand.plan, active_channels=self.active_channels
+                    self.model,
+                    joint_cand.block_idx,
+                    joint_cand.plan,
+                    active_channels=self.active_channels,
+                    **self._get_flap_bias_kwargs(),
                 )
 
                 # Tier 1: Teacher-forced loss screening
@@ -1054,7 +1127,12 @@ class JointIncrementalOptimizer:
                     )
 
                     JointStateManager.apply_joint_candidate(
-                        self.model, alt.block_idx, alt.plan, active_channels=self.active_channels, head_plan=alt.head_plan
+                        self.model,
+                        alt.block_idx,
+                        alt.plan,
+                        active_channels=self.active_channels,
+                        head_plan=alt.head_plan,
+                        **self._get_flap_bias_kwargs(),
                     )
 
                     # Tier 1: Screen alternative
@@ -1187,24 +1265,6 @@ class JointIncrementalOptimizer:
                     )
 
                     if alt_passed_val:
-                        curr_params = alt_curr_params
-                        if alt.candidate_type == "block_only":
-                            self.total_blocks_removed += 1
-                            self._record_block_removal(alt.block_idx)
-                            self.profiles_valid = False  # Invalidate profiles
-                        elif alt.candidate_type == "flap_only":
-                            self.total_flap_ratio_applied += alt.flap_ratio
-
-                        total_removed = self.baseline_params - curr_params
-                        total_pct = (total_removed / self.baseline_params) * 100.0
-                        console.print(
-                            f"      [bold green]✔ ACCEPTED {alt_name} Candidate![/bold green] "
-                            f"Accuracy: [green]{alt_eval.accuracy * 100:.2f}%[/green] "
-                            f"(Retention: [green]{retention_pct:.2f}%[/green] >= {self.config.pruning.retention * 100:.1f}%)\n"
-                            f"      [green]Cumulative Pruned:[/green] -{total_removed / 1e6:.2f}M params (-{total_pct:.2f}% of baseline) | "
-                            f"[green]Cumulative FLAP:[/green] {self.total_flap_ratio_applied * 100:.2f}%"
-                        )
-
                         ckpt_name = f"{alt.candidate_type}_iter_{iteration}"
                         emit_event(
                             self.event_bus,
@@ -1217,7 +1277,54 @@ class JointIncrementalOptimizer:
                             self.model, self.tokenizer, self.run_dir, ckpt_name,
                             metadata={"iteration": iteration, "action": alt.candidate_type, "retention": retention_pct},
                         )
+
+                        if alt.candidate_type == "attention_only":
+                            reload_ok, reload_msg = CheckpointValidator.validate(ckpt_path)
+                            if not reload_ok:
+                                shutil.rmtree(ckpt_path, ignore_errors=True)
+                                JointStateManager.restore_state(self.model, parent_snapshot, active_channels_ref=self.active_channels)
+                                reason = f"Reload validation failed: {reload_msg}"
+                                self.tracker.log_trial({
+                                    **trial,
+                                    "params_after": alt_curr_params,
+                                    "params_removed": current_model_params - alt_curr_params,
+                                    "param_retention_pct": alt_curr_params / self.baseline_params * 100.0,
+                                    "accuracy": alt_eval.accuracy,
+                                    "accuracy_retention_pct": retention_pct,
+                                    "status": "rejected_reload",
+                                    "rejection_reason": reason,
+                                    "elapsed_time_sec": alt_eval.total_time_sec,
+                                })
+                                emit_event(
+                                    self.event_bus,
+                                    EventCategory.CHECKPOINT_REJECTED,
+                                    EventPhase.CHECKPOINT,
+                                    {"candidate_index": iteration, "checkpoint_path": ckpt_path, "reason": reload_msg},
+                                    cancel_check=self.cancel_check,
+                                )
+                                continue
+
+                        curr_params = alt_curr_params
+                        if alt.candidate_type == "block_only":
+                            self.total_blocks_removed += 1
+                            self._record_block_removal(alt.block_idx)
+                            self.profiles_valid = False  # Invalidate profiles
+                        elif alt.candidate_type == "flap_only":
+                            self.total_flap_ratio_applied += alt.flap_ratio
+                        elif alt.candidate_type == "attention_only":
+                            self.total_attention_prunes += 1
+                            self.profiles_valid = False  # Attention head slicing alters downstream activations
+
                         self._save_joint_state(ckpt_path)
+                        total_removed = self.baseline_params - curr_params
+                        total_pct = (total_removed / self.baseline_params) * 100.0
+                        console.print(
+                            f"      [bold green]✔ ACCEPTED {alt_name} Candidate![/bold green] "
+                            f"Accuracy: [green]{alt_eval.accuracy * 100:.2f}%[/green] "
+                            f"(Retention: [green]{retention_pct:.2f}%[/green] >= {self.config.pruning.retention * 100:.1f}%)\n"
+                            f"      [green]Cumulative Pruned:[/green] -{total_removed / 1e6:.2f}M params (-{total_pct:.2f}% of baseline) | "
+                            f"[green]Cumulative FLAP:[/green] {self.total_flap_ratio_applied * 100:.2f}%"
+                        )
                         console.print(f"      [green]Committed checkpoint:[/green] [cyan]{ckpt_path}[/cyan]")
                         emit_event(
                             self.event_bus,

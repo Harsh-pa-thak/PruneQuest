@@ -8,7 +8,7 @@ from typing import Any, List, Optional
 
 import torch
 import torch.nn.functional as F
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from transformers import PreTrainedModel, PreTrainedTokenizer
 
 try:
@@ -23,6 +23,14 @@ class RecoveryConfig(BaseModel):
 
     enabled: bool = False
     method: str = "lora"  # "lora" or "distillation"
+
+    @field_validator("method")
+    @classmethod
+    def validate_method(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if clean not in ("lora", "distillation"):
+            raise ValueError(f"Unsupported recovery method '{v}'. Supported: lora, distillation")
+        return clean
     max_steps: int = Field(default=20, gt=0)
     learning_rate: float = Field(default=2e-4, gt=0.0)
     batch_size: int = Field(default=1, gt=0)
@@ -86,6 +94,8 @@ class RecoveryTrainer:
     ) -> RecoveryResult:
         if not samples:
             raise ValueError("Recovery requires at least one sample in the recovery/calibration split.")
+        if config.method == "distillation" and teacher_model is None:
+            raise ValueError("Recovery method 'distillation' requires a teacher_model.")
 
         texts = [cls._sample_to_text(s) for s in samples if cls._sample_to_text(s)]
         if not texts:
@@ -149,11 +159,14 @@ class RecoveryTrainer:
                     t_logits = teacher_model(input_ids=input_ids, attention_mask=attention_mask).logits
                 s_logits = outputs.logits
                 temp = config.distill_temperature
-                kl = F.kl_div(
+                token_mask = attention_mask.to(dtype=s_logits.dtype)
+                valid_tokens = token_mask.sum().clamp_min(1.0)
+                per_token_kl = F.kl_div(
                     F.log_softmax(s_logits / temp, dim=-1),
                     F.softmax(t_logits / temp, dim=-1),
-                    reduction="batchmean",
-                ) * (temp * temp)
+                    reduction="none",
+                ).sum(dim=-1)
+                kl = (per_token_kl * token_mask).sum() / valid_tokens * (temp * temp)
                 loss = (1.0 - config.distill_alpha) * loss + config.distill_alpha * kl
 
             loss.backward()

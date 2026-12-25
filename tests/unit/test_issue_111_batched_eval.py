@@ -24,19 +24,27 @@ class _DummyTokenizer:
     padding_side = "right"
     chat_template = None
 
-    def __call__(self, text_or_list, return_tensors="pt", padding=False, truncation=False):
+    def __call__(self, text_or_list, return_tensors="pt", padding=False, truncation=False, max_length=None):
         if isinstance(text_or_list, str):
             batch = [text_or_list]
         else:
             batch = list(text_or_list)
         max_len = max(max(2, len(t.split())) for t in batch)
+        if max_length is not None:
+            max_len = min(max_len, max_length)
         input_ids = torch.ones((len(batch), max_len), dtype=torch.long)
         attention_mask = torch.ones((len(batch), max_len), dtype=torch.long)
-        return SimpleNamespace(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            to=lambda dev: {"input_ids": input_ids, "attention_mask": attention_mask},
-        )
+        class _Batch(dict):
+            input_ids = None
+            attention_mask = None
+
+            def to(self, dev):
+                return self
+
+        batch_obj = _Batch({"input_ids": input_ids, "attention_mask": attention_mask})
+        batch_obj.input_ids = input_ids
+        batch_obj.attention_mask = attention_mask
+        return batch_obj
 
     def decode(self, ids, skip_special_tokens=True):
         return "A"
@@ -98,8 +106,16 @@ def test_native_benchmark_perplexity_and_chat(tmp_path):
     assert bench.metric_direction == "lower"
     bench.load_data(calibration_size=2, screening_size=2, dev_size=2)
 
-    model = MagicMock()
-    model.return_value = SimpleNamespace(loss=torch.tensor(1.0))
+    import math
+    other_logit = math.log((math.e - 1.0) / 3.0)
+
+    def fake_forward(input_ids=None, attention_mask=None, **kwargs):
+        bsz, seqlen = input_ids.shape
+        logits = torch.full((bsz, seqlen, 4), other_logit, dtype=torch.float32)
+        logits[:, :, 1] = 0.0
+        return SimpleNamespace(logits=logits)
+
+    model = MagicMock(side_effect=fake_forward)
 
     res = bench.evaluate(model, _DummyTokenizer(), split_name="dev", max_samples=2, device="cpu")
     assert res.total == 2

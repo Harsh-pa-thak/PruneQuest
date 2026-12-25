@@ -45,8 +45,21 @@ class FLAPMetricConfig(BaseModel):
 
     metric: str = Field(default="wifv", description="Fluctuation metric: 'wifv' (variance) or 'wifn' (norm/mean)")
     standardization: str = Field(default="z_score", description="Score standardization across layers: 'z_score', 'min_max', or 'none'")
-    allocation: str = Field(default="uniform", description="Pruning allocation: 'uniform' or 'global_adaptive'")
+    allocation: str = Field(default="uniform", description="Pruning allocation: 'uniform' ('global_adaptive' unsupported for HF serialization)")
     compensation: str = Field(default="none", description="Bias compensation mode: 'none' or 'bias'")
+
+    @field_validator("allocation")
+    @classmethod
+    def validate_allocation(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if clean == "global_adaptive":
+            raise ValueError(
+                "FLAP allocation 'global_adaptive' produces non-uniform intermediate sizes that standard "
+                "Hugging Face checkpoints cannot serialize; use 'uniform'."
+            )
+        if clean != "uniform":
+            raise ValueError(f"Unsupported FLAP allocation '{v}'. Supported: uniform")
+        return clean
 
 
 class PruningConfig(BaseModel):

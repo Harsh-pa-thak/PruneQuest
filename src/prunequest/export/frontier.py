@@ -89,14 +89,14 @@ class FrontierManager:
             raise KeyError(f"Frontier checkpoint '{iteration_id}' not found in '{run_dir}'.")
 
         ckpt_path = target["checkpoint_path"]
-        if not target["artifact_available"]:
-            raise FileNotFoundError(
-                f"Checkpoint artifact for '{iteration_id}' is missing on disk: '{ckpt_path}'."
-            )
-
         if check_path is not None:
             ckpt_path = check_path(ckpt_path)
             output_dir = check_path(output_dir)
+
+        if not cls._is_artifact_available(ckpt_path):
+            raise FileNotFoundError(
+                f"Checkpoint artifact for '{iteration_id}' is missing on disk: '{ckpt_path}'."
+            )
 
         if validate:
             ok, msg = CheckpointValidator.validate(ckpt_path)
@@ -106,8 +106,10 @@ class FrontierManager:
         os.makedirs(output_dir, exist_ok=True)
         for name in os.listdir(ckpt_path):
             src = os.path.join(ckpt_path, name)
-            dst = os.path.join(output_dir, name)
             if os.path.isfile(src):
+                if check_path is not None:
+                    src = check_path(src)
+                dst = os.path.join(output_dir, name)
                 shutil.copy2(src, dst)
 
         return {

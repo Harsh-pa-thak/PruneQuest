@@ -12,6 +12,7 @@ from prunequest.studio.schemas import (
     StartOptimizationRequest,
     StartOptimizationResponse,
 )
+from prunequest.studio.security import sanitize_sensitive_data, validate_safe_path
 from prunequest.studio.workers import JobManager, JobConflictError
 
 router = APIRouter(prefix="/api/v1/optimization", tags=["optimization"])
@@ -23,6 +24,12 @@ def preflight_check(req: OptimizationPreflightRequest):
     Evaluates hardware capacity, disk space, and model architecture before starting optimization.
     """
     try:
+        mgr = JobManager()
+        safe_output_dir = (
+            validate_safe_path(req.output_dir, mgr.runs_root)
+            if req.output_dir
+            else f"runs/{req.model_id.replace('/', '_')}"
+        )
         plan = PreflightChecker.plan(
             model_id=req.model_id,
             benchmark=req.benchmark,
@@ -30,7 +37,7 @@ def preflight_check(req: OptimizationPreflightRequest):
             preset=OptimizationPreset(req.preset),
             strategy=PruningStrategy(req.strategy),
             device=req.device,
-            output_dir=req.output_dir or f"runs/{req.model_id.replace('/', '_')}",
+            output_dir=safe_output_dir,
             dataset=req.dataset,
             input_column=req.input_column,
             target_column=req.target_column,
@@ -70,7 +77,10 @@ def start_optimization(req: StartOptimizationRequest):
     """
     mgr = JobManager()
     try:
-        job = mgr.start_job(req.dict())
+        params = req.model_dump()
+        if params.get("output_dir"):
+            params["output_dir"] = validate_safe_path(params["output_dir"], mgr.runs_root)
+        job = mgr.start_job(params)
         return StartOptimizationResponse(
             job_id=job.job_id,
             run_id=job.run_id,
@@ -101,7 +111,7 @@ def get_active_optimization():
             "retention_target_pct": float(job.request_params.get("retain", 0.99)) * 100,
             "created_at": job.created_at,
             "started_at": job.started_at,
-            "progress": job.progress,
-            "error": job.error,
+            "progress": sanitize_sensitive_data(job.progress),
+            "error": sanitize_sensitive_data(job.error),
         },
     }

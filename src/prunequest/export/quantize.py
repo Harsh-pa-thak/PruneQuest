@@ -8,12 +8,13 @@ import json
 import os
 import shutil
 import subprocess
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 SUPPORTED_QUANT_METHODS = ("bnb-4bit", "bnb-8bit", "gptq", "awq", "gguf")
+SUPPORTED_COMPUTE_DTYPES = ("bfloat16", "float16", "float32")
 
 
 class QuantizationConfig(BaseModel):
@@ -23,8 +24,22 @@ class QuantizationConfig(BaseModel):
     bits: int = Field(default=4, ge=4, le=8)
     group_size: int = Field(default=128, gt=0)
     compute_dtype: str = Field(default="bfloat16")
+    calibration_dataset: Optional[str] = Field(
+        default=None,
+        description="Calibration dataset name or identifier for GPTQ/AWQ quantization",
+    )
     gguf_outtype: str = Field(default="q8_0")
     verify_smoke: bool = Field(default=True)
+
+    @field_validator("compute_dtype")
+    @classmethod
+    def validate_compute_dtype(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if clean not in SUPPORTED_COMPUTE_DTYPES:
+            raise ValueError(
+                f"Unsupported compute_dtype '{v}'. Supported: {', '.join(SUPPORTED_COMPUTE_DTYPES)}"
+            )
+        return clean
 
     @field_validator("method")
     @classmethod
@@ -69,6 +84,16 @@ class QuantizedExporter:
         text = tokenizer.decode(out[0], skip_special_tokens=True)
         return bool(text.strip()), text.strip()
 
+    @staticmethod
+    def _effective_bits(method: str, configured_bits: int) -> Optional[int]:
+        if method == "bnb-4bit":
+            return 4
+        if method == "bnb-8bit":
+            return 8
+        if method == "gguf":
+            return None
+        return configured_bits
+
     @classmethod
     def export_quantized(
         cls,
@@ -76,6 +101,7 @@ class QuantizedExporter:
         output_dir: str,
         config: QuantizationConfig,
         device: str = "cuda:0",
+        calibration_samples: Optional[List[str]] = None,
     ) -> QuantizedExportResult:
         if not config.method:
             raise ValueError("QuantizationConfig.method must be specified.")
@@ -96,7 +122,7 @@ class QuantizedExporter:
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-            compute_dtype = getattr(torch, config.compute_dtype, torch.bfloat16)
+            compute_dtype = getattr(torch, config.compute_dtype)
             bnb_cfg = (
                 BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype)
                 if method == "bnb-4bit"
@@ -120,10 +146,22 @@ class QuantizedExporter:
                     "GPTQ export requires 'auto-gptq' or 'gptqmodel'. "
                     "Install with: pip install auto-gptq optimum"
                 )
+            calib_data = [s for s in (calibration_samples or []) if isinstance(s, str) and s.strip()]
+            if not calib_data:
+                calib_data = config.calibration_dataset
+            if not calib_data:
+                raise ValueError(
+                    "GPTQ quantization requires calibration_samples or config.calibration_dataset."
+                )
             from transformers import AutoModelForCausalLM, AutoTokenizer, GPTQConfig
 
             tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir, trust_remote_code=False)
-            gptq_cfg = GPTQConfig(bits=config.bits, group_size=config.group_size, tokenizer=tokenizer)
+            gptq_cfg = GPTQConfig(
+                bits=config.bits,
+                group_size=config.group_size,
+                dataset=calib_data,
+                tokenizer=tokenizer,
+            )
             model = AutoModelForCausalLM.from_pretrained(
                 checkpoint_dir,
                 quantization_config=gptq_cfg,
@@ -140,17 +178,29 @@ class QuantizedExporter:
                 raise ImportError(
                     "AWQ export requires 'autoawq'. Install with: pip install autoawq"
                 )
-            from transformers import AutoModelForCausalLM, AutoTokenizer, AwqConfig
+            calib_data = [s for s in (calibration_samples or []) if isinstance(s, str) and s.strip()]
+            if not calib_data:
+                calib_data = config.calibration_dataset
+            if not calib_data:
+                raise ValueError(
+                    "AWQ quantization requires calibration_samples or config.calibration_dataset."
+                )
+            from awq import AutoAWQForCausalLM
+            from transformers import AutoTokenizer
 
             tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir, trust_remote_code=False)
-            awq_cfg = AwqConfig(bits=config.bits, group_size=config.group_size)
-            model = AutoModelForCausalLM.from_pretrained(
-                checkpoint_dir,
-                quantization_config=awq_cfg,
-                device_map=device if device != "cpu" else "auto",
-                trust_remote_code=False,
+            model = AutoAWQForCausalLM.from_pretrained(checkpoint_dir, trust_remote_code=False)
+            model.quantize(
+                tokenizer,
+                quant_config={
+                    "zero_point": True,
+                    "q_group_size": config.group_size,
+                    "w_bit": config.bits,
+                    "version": "GEMM",
+                },
+                calib_data=calib_data,
             )
-            model.save_pretrained(output_dir, safe_serialization=True)
+            model.save_quantized(output_dir)
             tokenizer.save_pretrained(output_dir)
             if config.verify_smoke:
                 smoke_passed, smoke_msg = cls._smoke_check_hf(model, tokenizer, device)
@@ -177,8 +227,10 @@ class QuantizedExporter:
 
         meta: Dict[str, Any] = {
             "method": method,
-            "bits": config.bits,
+            "bits": cls._effective_bits(method, config.bits),
             "group_size": config.group_size,
+            "compute_dtype": config.compute_dtype if method == "bnb-4bit" else None,
+            "gguf_outtype": config.gguf_outtype if method == "gguf" else None,
             "source_checkpoint": checkpoint_dir,
             "output_path": output_dir,
             "smoke_passed": smoke_passed,

@@ -249,7 +249,7 @@ def test_interrupted_job_visible_with_replayed_events_after_restart(monkeypatch,
 def test_studio_start_reports_the_optimizers_output_id(monkeypatch, tmp_path):
     monkeypatch.setattr(JobManager, "_instance", None)
     manager = JobManager(str(tmp_path / "runs"))
-    output = tmp_path / "custom-result"
+    output = tmp_path / "runs" / "custom-result"
 
     def optimize(**kwargs):
         run_dir = Path(kwargs["output"])
