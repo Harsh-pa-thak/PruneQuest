@@ -47,7 +47,12 @@ pytest tests/unit
 
 ## Documentation map
 
-Start at [README.md](README.md), then use [docs/quickstart.md](docs/quickstart.md), [docs/architecture.md](docs/architecture.md), [docs/compatibility.md](docs/compatibility.md), [docs/benchmarks.md](docs/benchmarks.md), [docs/pruning.md](docs/pruning.md), and [docs/extending.md](docs/extending.md). `docs/migration-v0.2.md` is historical context, not a specification of current behavior.
+Start at [README.md](README.md), then use:
+
+- **Agent deep dives**: [docs/agent-codebase-map.md](docs/agent-codebase-map.md) (module map, CLI/API index, invariants & gotchas), [docs/workflows-and-internals.md](docs/workflows-and-internals.md) (Block, FLAP, JIPO, datasets, recovery, quantization, events & runs), [docs/studio-architecture.md](docs/studio-architecture.md) (API routes, SSE/jobs, security, frontend & wheel checks), and [docs/testing-and-ci.md](docs/testing-and-ci.md) (test suites & GitHub Actions matrix).
+- **Topic guides**: [docs/index.md](docs/index.md), [docs/quickstart.md](docs/quickstart.md), [docs/architecture.md](docs/architecture.md), [docs/compatibility.md](docs/compatibility.md), [docs/benchmarks.md](docs/benchmarks.md), [docs/pruning.md](docs/pruning.md), and [docs/extending.md](docs/extending.md).
+
+`docs/migration-v0.2.md` is historical context, not a specification of current behavior.
 
 ## Before handing off
 

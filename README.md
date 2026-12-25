@@ -2,413 +2,226 @@
   <img src="docs/assets/banner.png" alt="PruneQuest Banner" width="100%">
 </p>
 
-# PruneQuest: Universal Benchmark-Driven LLM Pruning Framework
+<h1 align="center">PruneQuest</h1>
 
-[![CI](https://github.com/kaushikharsh99/PruneQuest/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kaushikharsh99/PruneQuest/actions/workflows/tests.yml?query=branch%3Amain)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![PyTorch 2.5+](https://img.shields.io/badge/PyTorch-2.5+-ee4c2c.svg)](https://pytorch.org/)
-[![HuggingFace](https://img.shields.io/badge/HuggingFace-Transformers-yellow.svg)](https://huggingface.co/)
-[![LM-Eval](https://img.shields.io/badge/LM--Eval-14k+_Tasks-green.svg)](https://github.com/EleutherAI/lm-evaluation-harness)
+<p align="center">
+  <strong>Benchmark-driven structural pruning for LLMs — physically deletes layers and channels while enforcing accuracy retention constraints.</strong>
+</p>
 
-**PruneQuest** is an open-source framework for benchmark-guided structural pruning of Large Language Models. Its workflows evaluate candidates against user-configured performance constraints; supported operations vary by model and workflow.
-
-> Documentation note: capabilities depend on the model family and selected workflow. Treat the implementation and tests as authoritative, and see the [documentation index](docs/index.md) and [agent guide](AGENTS.md) before extending the project.
-
-PruneQuest includes physical structural pruning methods and benchmark-guided search workflows. The available operations, validation steps, and constraint behavior depend on the selected model adapter and workflow.
-
----
-
-## Key Highlights
-
-- **Universal Architecture Discovery**: Automatic config inspection classifying models into `decoder_only_dense`, `mixture_of_experts`, `encoder_decoder`, `hybrid_ssm`, or `quantized` without heavy tensor downloads.
-- **Multi-Family Support**: Production-verified adapters for **Qwen2/2.5**, **Llama-2/3**, and **Mistral**, with experimental adapters for **Gemma** and **Phi**.
-- **EleutherAI LM-Evaluation Harness**: Native support for **14,222+ benchmarks** (GSM8K, ARC, HellaSwag, MMLU, Winogrande, etc.) evaluated in-memory without GPU memory duplication.
-- **Declarative YAML `BenchmarkSpec`**: Define custom tasks from Hugging Face datasets, JSON/JSONL, CSV, or Parquet with built-in scorers (`exact_match`, `math_verify`, `normalized_match`, `regex`).
-- **Multi-Benchmark `ConstraintSuite`**: Require candidates to satisfy retention thresholds across multiple benchmarks simultaneously before acceptance.
-- **Physical Parameter Reduction**: Physically deletes transformer blocks from `torch.nn.ModuleList`, reducing parameter count, VRAM, and disk storage.
-- **ShortGPT Block Influence Guidance**: Ranks candidate layers by token-level cosine distance across hidden representations, pruning redundant identity-like layers first.
-- **Hardware-Conscious (6 GB VRAM Safe)**: Validated on an NVIDIA GeForce RTX 3050 Laptop GPU (6 GB VRAM, 16 GB RAM), with automatic garbage collection, CUDA cache clearing, and zero redundant allocations.
-- **Production Checkpoint Export**: Saves standalone Hugging Face `safetensors` checkpoints with complete provenance metadata and verifies them via out-of-process reload testing.
-- **CLI & Python API**: Feature-complete Rich / Typer CLI and Python API.
-
----
-
-## Model Architecture Support & Capability Tiers
-
-The table summarizes project-reported capability. It is not a compatibility guarantee for every checkpoint revision or dependency version. Check the adapter implementation and relevant tests for the exact operation you plan to use; adapter presence alone does not prove end-to-end support.
-
-| Family | Architecture Class | Capability Level | Supported Pruning Operations |
-| :--- | :--- | :--- | :--- |
-| **Qwen 2 / 2.5** | `decoder_only_dense` | **Level 3 (Verified)** | Layer removal (Block Influence), SwiGLU MLP width slicing (FLAP), Joint Sweep (JIPO) |
-| **Llama 2 / 3 / 3.1 / 3.2** | `decoder_only_dense` | **Level 3 (Verified)** | Layer removal (Block Influence), SwiGLU MLP width slicing (FLAP), Joint Sweep (JIPO) |
-| **Mistral / Zephyr** | `decoder_only_dense` | **Level 3 (Verified)** | Layer removal (Block Influence), SwiGLU MLP width slicing (FLAP), Joint Sweep (JIPO) |
-| **Gemma / Gemma-2** | `decoder_only_dense` | **Level 2 (Experimental)** | Physical layer removal, SwiGLU MLP intermediate slicing (experimental norm sync) |
-| **Phi-2 / Phi-3 / 3.5** | `decoder_only_dense` | **Level 2 (Experimental)** | Physical layer removal (experimental RoPE/partial rotary; fused proj in Phi-3) |
-| **Mixtral / Qwen-MoE** | `mixture_of_experts` | **Level 1 (Evaluation)** | Benchmark evaluation supported; expert pruning in dev |
-
----
-
-## Empirical Results: Qwen2.5-Math-1.5B Full Sweep (JIPO)
-
-Evaluated on an NVIDIA GeForce RTX 3050 Laptop GPU (6 GB VRAM) executing the Joint Incremental Pruning Optimizer (JIPO) on `Qwen/Qwen2.5-Math-1.5B-Instruct` across deterministic 512-sample GSM8K evaluation partitions with strict $\ge 95.0\%$ accuracy retention constraints:
-
-| Iteration / Checkpoint | Active Layers | Intermediate Size | Parameter Count | Compression Ratio | GSM8K Accuracy (512 samples) | Accuracy Retention | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Baseline (Original)** | 28 | 8,960 | 1,543,714,304 (1,543.71M) | 0.00% | 94.14% (482/512) | 100.00% | Unpruned Reference |
-| **Iteration 1 (`flap_only_iter_1`)** | 28 | 8,512 | 1,485,911,552 (1,485.91M) | -3.74% (5.00% FLAP) | 93.95% (481/512) | 99.79% | Accepted |
-| **Iteration 2 (`flap_only_iter_2`)** | 28 | 8,064 | 1,428,108,800 (1,428.11M) | -7.49% (10.00% FLAP) | 94.92% (486/512) | 100.83% | Accepted |
-| **Iteration 3 (`flap_only_iter_3`)** | 28 | 7,616 | 1,370,306,048 (1,370.31M) | -11.23% (15.00% FLAP) | 93.16% (477/512) | 98.96% | Accepted |
-| **Iteration 4 (`flap_only_iter_4`)** | 28 | 7,168 | 1,312,503,296 (1,312.50M) | -14.98% (20.00% FLAP) | 92.77% (475/512) | 98.55% | Accepted |
-| **Iteration 5 (`flap_only_iter_5`)** | **28** | **6,720** | **1,254,700,544 (1,254.70M)** | **-18.72% (25.00% FLAP)** | **90.43% (463/512)** | **96.06%** | **Best Pareto Checkpoint** |
-
-> **Key Finding**: PruneQuest compressed `Qwen/Qwen2.5-Math-1.5B-Instruct` down to **1,254,700,544 parameters** (removing **289.01M parameters**), reaching the configured 25.00% maximum compression limit while preserving **90.43% accuracy** (**96.06% retention** relative to the 94.14% baseline), passing all out-of-process reload and generation validation checks.
-
----
-
-## Architecture Overview
-
-```mermaid
-flowchart TD
-    CLI["PruneQuest CLI / Python API"] --> Controller["SearchController"]
-    Controller --> Inspector["ModelInspector & Registry"]
-    Inspector --> Adapter["ModelAdapter (Qwen2 / Llama / Mistral)"]
-    Controller --> Pruner["PrunerRegistry (LayerPruner / BI)"]
-    Controller --> BenchSuite["ConstraintSuite (Harness / YAML / Native)"]
-    
-    Pruner -- "Hidden State Cosine Distance" --> Scores["Layer Importance Ranking"]
-    Scores --> Screen["Fast Screening (Candidate Pool)"]
-    Screen --> Validate["Full Dev Evaluation"]
-    
-    Validate -- "All Constraints Satisfied" --> Commit["Commit Checkpoint"]
-    Validate -- "Retention Below Threshold" --> Rollback["Transactional Rollback"]
-    
-    Commit --> Export["CheckpointExporter (Safetensors)"]
-    Export --> Validator["Subprocess Reload Validator"]
-    Controller --> Tracker["ExperimentTracker (SQLite + JSONL)"]
-```
-
----
-
----
-
-## PruneQuest Studio: Local-First Web Interface
-
-PruneQuest Studio offers an intuitive, browser-based user experience inspired by modern developer tooling. Run one command to launch your local dashboard with zero configuration:
+<p align="center">
+  <a href="https://github.com/kaushikharsh99/PruneQuest/actions/workflows/tests.yml?query=branch%3Amain"><img src="https://github.com/kaushikharsh99/PruneQuest/actions/workflows/tests.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
+  <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg" alt="PyTorch 2.0+"></a>
+  <a href="https://github.com/EleutherAI/lm-evaluation-harness"><img src="https://img.shields.io/badge/LM--Eval-14k+_Tasks-green.svg" alt="LM-Eval 14k+ Tasks"></a>
+</p>
 
 ```bash
-# 1. Install with Studio web dependencies
 pip install "prunequest[studio]"
 
-# 2. Launch Studio (automatically opens your default browser at http://127.0.0.1:8765)
+# Launch the local web UI at http://127.0.0.1:8765
 prunequest studio
 
-# Or run with custom port and flags:
-prunequest studio --port 9000 --no-browser
+# Or compress a model in one command
+prunequest optimize Qwen/Qwen2.5-0.5B-Instruct --benchmark gsm8k --retain 0.99
 ```
 
-### Studio Capabilities
-- **Local-First & Private**: Runs 100% on your machine with loopback binding (`127.0.0.1`), host header validation, and CSRF origin protection. No cloud accounts or telemetry required.
-- **Guided Setup**: Select popular Hugging Face models or enter any model ID with instant architecture tier and memory estimation.
-- **Dataset Onboarding**: Effortlessly switch between catalog benchmarks (`gsm8k`, `arc_challenge`, `mmlu`) and local custom datasets (`.json`, `.jsonl`, `.csv`, `.parquet`) with zero YAML.
-- **Live SSE Progress**: Real-time Server-Sent Events track candidate decisions, parameter reduction, and benchmark accuracy retention without polling.
-- **Disconnection Resilience**: Closing or refreshing the browser never interrupts the background optimization job. Reopening Studio reconnects automatically.
-- **Experiment Library & Comparison**: Browse previous runs, view detailed reports, compare candidates side-by-side, and resume interrupted searches.
+> [!NOTE]
+> Available operations vary by model family and workflow. Treat the source code, tests, and [docs/compatibility.md](docs/compatibility.md) as authoritative; inspection support does not guarantee pruning or export support.
 
----
+## Why PruneQuest
 
-## Quickstart: One-Command Pruning
+Instead of masking weights in place, PruneQuest **physically removes transformer blocks and SwiGLU MLP channels**, validates candidates on a development split, rolls back any candidate that violates your retention threshold, and exports standalone Hugging Face `safetensors` checkpoints checked by subprocess reload.
 
-Compress any supported Hugging Face model with zero YAML configuration. PruneQuest automatically diagnoses your hardware, inspects model architecture, selects the optimal pruning strategy, establishes the unpruned baseline, searches for the smallest viable model, and verifies the final checkpoint:
+| Capability | Details |
+| :--- | :--- |
+| Physical structural surgery | Deletes layers from `torch.nn.ModuleList` and slices projection tensors so parameter count, VRAM, and disk size drop |
+| Multiple pruning strategies | Block Influence depth pruning (`block`), FLAP MLP width pruning (`flap`), and Joint Incremental Pruning / JIPO (`full-sweep`) |
+| Retention constraints | Two-phase screening plus dev-split acceptance with directional `MetricSpec` and multi-benchmark `ConstraintSuite` rollback |
+| Zero-YAML dataset onboarding | Inspect, preview, and validate local `.json`, `.jsonl`, `.csv`, `.parquet`, `.yaml`, or Hugging Face datasets |
+| Optional evaluation & recovery | Native `gsm8k`, optional `lm-eval` (`[eval]`), LoRA/KL recovery (`[recovery]`), and `bnb`/`gptq`/`awq`/`gguf` export (`[quantization]`) |
+| Local-first Studio UI | FastAPI + React dashboard with loopback binding, Host/Origin CSRF guards, SSE live progress, and side-by-side run comparison |
+| Reproducible run artifacts | Schema v2 run directories (`manifest.json`, `results.json`, `events.jsonl`, `resolved_config.yaml`, `experiments.db`, `reports/`) |
 
-```bash
-# 1. Optimize with default settings (balanced preset, auto strategy, 99% accuracy retention)
-prunequest optimize Qwen/Qwen2.5-0.5B-Instruct
+## PruneQuest Studio
 
-# 2. Specify benchmark and retention target (e.g. 98% accuracy retention on GSM8K)
-prunequest optimize meta-llama/Llama-3.2-1B-Instruct --benchmark gsm8k --retain 0.98
+Run `prunequest studio` (or `prunequest studio --port 9000 --no-browser`) for a local browser dashboard bound to `127.0.0.1`. Closing the tab never stops an active run, and restarting Studio marks in-flight jobs `interrupted` so you can resume explicitly.
 
-# 3. Optimize on custom local datasets (JSON, JSONL, CSV, Parquet) or Hugging Face datasets
-prunequest optimize Qwen/Qwen2.5-0.5B-Instruct --dataset data/qa.jsonl --target-retain 0.98
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/studio-overview.png" alt="PruneQuest Studio Overview Dashboard"><br>
+      <sub><b>Overview</b> — hardware status, completed runs, peak compression, and recent experiments</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/studio-new-optimization.png" alt="PruneQuest Studio New Optimization Page"><br>
+      <sub><b>New Optimization</b> — live architecture inspection, benchmark catalog, and custom dataset onboarding</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/studio-library.png" alt="PruneQuest Studio Experiment Library Comparison"><br>
+      <sub><b>Experiment Library</b> — filter, sort, delete inactive runs, and compare checkpoints side by side</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/studio-results.png" alt="PruneQuest Studio Results and Pareto Frontier"><br>
+      <sub><b>Results &amp; Pareto Frontier</b> — KPIs, verified checkpoint snippet, frontier export, and run artifacts</sub>
+    </td>
+  </tr>
+</table>
 
-# 4. Choose a budget preset: quick (fast check), balanced (recommended), thorough (deep search)
-prunequest optimize Qwen/Qwen2.5-Math-1.5B-Instruct --preset quick
+<sub>Displayed run metrics correspond to the empirical <code>Qwen/Qwen2.5-Math-1.5B-Instruct</code> JIPO sweep results listed below (512-sample GSM8K dev evaluation).</sub>
 
-# 5. Dry-run preflight inspection without downloading weights
-prunequest optimize Qwen/Qwen2.5-0.5B-Instruct --dry-run
-
-# 6. Output pure machine-readable JSON summary or stream real-time events
-prunequest optimize Qwen/Qwen2.5-0.5B-Instruct --json
-prunequest optimize Qwen/Qwen2.5-0.5B-Instruct --json-events
-
-# 7. Resume an interrupted optimization run safely
-prunequest resume runs/qwen2_5_0_5b_instruct_20261111_120000
-```
-
-### Experiment & Run Management
-
-Discover, inspect, compare, and view structured event logs for previous optimization experiments without loading model weights. If a run directory has no `manifest.json`, you can use the run ID from `results.json` even after renaming the directory.
-
-```bash
-# List all experiments (supports sorting by newest, oldest, compression, retention)
-prunequest runs list --sort newest
-prunequest runs list --status completed --model qwen --json
-
-# Inspect detailed run provenance and metrics
-prunequest runs show qwen2_5_0_5b_instruct_20261111_120000
-
-# Compare two experiments and check evaluation consistency
-prunequest runs compare run_alpha run_beta
-
-# View structured event logs filtered by phase or category
-prunequest runs logs run_alpha --phase validation
-prunequest runs logs run_alpha --category candidate_accepted --json
-
-# Regenerate Markdown summaries, CSV history, and Pareto plots offline
-prunequest report runs/qwen2_5_0_5b_instruct_20261111_120000
-```
-
-### Standardized Run Directory (Schema v2)
-
-Every optimization run generates a standardized, self-contained directory:
-
-```text
-runs/qwen2_5_0_5b_instruct_20261111_120000/
-├── best/                  # Standalone Hugging Face safetensors checkpoint (directly loadable)
-│   ├── config.json
-│   ├── model.safetensors
-│   └── tokenizer.json
-├── manifest.json          # Schema v2: Complete provenance, versions, parameters, and verification status
-├── results.json           # Machine-readable performance metrics
-├── events.jsonl           # Sequential, structured optimization event logs
-├── resolved_config.yaml   # Fully resolved configuration for 100% deterministic reproduction
-└── reports/
-    ├── summary.md         # Executive overview and verified loading snippet
-    ├── detailed_report.md # Technical audit report with candidate decisions
-    ├── history.csv        # Comprehensive candidate iteration history
-    └── plots/             # Accuracy vs. parameters and non-dominated Pareto frontier
-```
-
----
-
-## Detailed Step-by-Step Guide
-
-### 1. Installation
+## Installation
 
 ```bash
 git clone https://github.com/kaushikharsh99/PruneQuest.git
 cd PruneQuest
 
-# Standard installation (CLI + core pruning framework)
+# Core CLI and Python library
 pip install -e .
 
-# Optional: with dev (pytest, ruff) and evaluation (lm-eval) suites
-pip install -e ".[dev,eval]"
+# Optional extras (pick only what you need)
+pip install -e ".[studio]"        # FastAPI + Uvicorn + SSE web dashboard
+pip install -e ".[eval]"          # EleutherAI lm-eval harness tasks
+pip install -e ".[recovery]"      # PEFT LoRA post-pruning recovery
+pip install -e ".[quantization]"  # bitsandbytes + optimum export
+pip install -e ".[dev]"           # pytest, pytest-cov, ruff
 ```
 
-### 2. Verify Your Environment
+Requires **Python 3.10+**.
 
-Run system diagnostics to verify PyTorch, CUDA, and library dependencies (supports both GPU and CPU-only devices):
+## Compact Usage
+
+### CLI
 
 ```bash
-# General environment check
+# Environment and model checks (no full weight download for inspect / dry-run)
 prunequest doctor
+prunequest inspect --model Qwen/Qwen2.5-0.5B-Instruct
+prunequest optimize Qwen/Qwen2.5-0.5B-Instruct --dry-run
 
-# FLAP-specific hardware diagnostics
-prunequest flap doctor
-```
+# Unified one-command optimization (presets: quick | balanced | thorough)
+prunequest optimize meta-llama/Llama-3.2-1B-Instruct --benchmark gsm8k --retain 0.98 --preset balanced
+prunequest optimize Qwen/Qwen2.5-0.5B-Instruct --dataset ./data/eval.jsonl --retain 0.98 --json-events
 
-### 3. Inspect Target Model
+# Resume, inspect, compare, and report on runs
+prunequest resume runs/<run_id>
+prunequest runs list --sort newest
+prunequest runs compare <run_a> <run_b>
+prunequest runs logs <run_id> --phase validation
+prunequest report runs/<run_id>
 
-```bash
-prunequest inspect --model meta-llama/Llama-3.2-1B-Instruct
-prunequest inspect --model Qwen/Qwen2.5-Math-1.5B-Instruct
-
-# Or inspect SwiGLU MLP channel dimensions directly via FLAP
-prunequest flap inspect --model Qwen/Qwen2.5-Math-1.5B-Instruct
-```
-
-### 4. Discover Benchmarks
-
-```bash
-# List top discovered benchmarks
+# Benchmarks and custom datasets
 prunequest benchmarks list --limit 20
-
-# Search available benchmarks
 prunequest benchmarks search math
-prunequest benchmarks search gsm8k
+prunequest datasets inspect ./data/eval.jsonl
+prunequest datasets preview ./data/eval.jsonl --limit 3
+prunequest datasets validate ./data/eval.jsonl
 
-# Inspect task details
-prunequest benchmarks info gsm8k
-```
-
-### 5. Universal Dataset Onboarding (Zero-YAML Evaluation)
-
-PruneQuest seamlessly ingests custom datasets without writing benchmark YAML files. Point PruneQuest to local files (`.json`, `.jsonl`, `.csv`, `.parquet`) or Hugging Face datasets:
-
-```bash
-# 1. Inspect dataset columns, types, sample counts, and auto-inferred task type
-prunequest datasets inspect ./data/my_eval.jsonl
-
-# 2. Preview formatted evaluation prompts and target answers
-prunequest datasets preview ./data/my_eval.jsonl --samples 3
-
-# 3. Validate split partitions, column cleanliness, and verify absence of data leakage
-prunequest datasets validate ./data/my_eval.jsonl
-
-# 4. Run autonomous optimization directly against the custom dataset
-prunequest optimize Qwen/Qwen2.5-0.5B-Instruct \
-  --dataset ./data/my_eval.jsonl \
-  --target-retain 0.98 \
-  --preset balanced
-```
-
-### 6. Advanced Pruning Workflows
-
-For power users requiring granular control over algorithmic parameters, PruneQuest provides direct commands:
-
-#### Full Sweep / Full Pass Pruning (JIPO)
-Joint Incremental Pruning Optimizer (JIPO) dynamically unifies structured depth (Block Influence layer excision) and width (FLAP MLP intermediate channel slicing) pruning into a progressive multi-fidelity search:
-
-```bash
-# Execute Joint Incremental Pruning Optimizer
+# Direct algorithm workflows (see configs/ for YAML schemas)
 prunequest full-sweep --config configs/full_sweep.yaml
-
-# Or using the alias with runtime overrides and automatic checkpoint resumption:
-prunequest full-pass \
-  --config configs/full_sweep.yaml \
-  --model "Qwen/Qwen2.5-Math-1.5B-Instruct" \
-  --retain 0.95 \
-  --max-iterations 10 \
-  --batch-size 64 \
-  --device "cuda:0" \
-  --output "runs/full_sweep" \
-  --resume
-```
-
-For JIPO, `pruning.max_consecutive_block_failures` in the sweep YAML defaults to 2. Set it to 1 to stop block pruning after the first rejected layer. A successful block removal resets the counter; FLAP and attention candidates remain eligible when block pruning stops.
-
-
-#### FLAP-Based: Structured Width / MLP Channel Pruning
-Fluctuation-based Adaptive Structured Pruning on SwiGLU MLP intermediate projections with automatic step-back halving ($5\% \to 2.5\% \to 1.25\% \to 0.6125\%$) and VRAM-aware batched evaluation:
-```bash
-# Profile FLAP layer importance scores
 prunequest flap profile --config configs/qwen_math_flap.yaml
-
-# Run incremental width pruning optimization
-prunequest flap-based optimize --config configs/qwen_math_flap.yaml --batch-size 32
-
-# Resume interrupted search from last accepted checkpoint
-prunequest flap resume --config configs/qwen_math_flap.yaml
-
-# Evaluate exported checkpoint on GSM8K
-prunequest flap test --checkpoint runs/qwen_math_flap/best --split test
+prunequest flap optimize --config configs/qwen_math_flap.yaml --batch-size 32
+prunequest block run --model Qwen/Qwen2.5-Math-1.5B-Instruct --benchmark gsm8k --retain 0.99 --max-iterations 3
 ```
 
-#### Block-Based: Structured Depth / Layer Pruning
-Autonomous search controller pruning redundant transformer blocks based on Block Influence hidden state cosine distance:
-```bash
-prunequest block-based run \
-    --model Qwen/Qwen2.5-Math-1.5B-Instruct \
-    --benchmark gsm8k \
-    --retain 0.99 \
-    --max-iterations 3 \
-    --split dev \
-    --output ./runs/qwen_block_run
-
-# Or inspect model layer rankings using the 'block' alias
-prunequest block inspect --model Qwen/Qwen2.5-Math-1.5B-Instruct
-```
-
----
-
-## Python API
-
-### High-Level One-Command Optimization
+### Python API
 
 ```python
 from prunequest import optimize
 
-# Optional live event subscriber
-def on_progress(event):
-    print(f"[{event.phase}] {event.event_type}: {event.payload}")
-
-# Automatically plans, executes, validates, and exports the optimized model
 result = optimize(
     model="Qwen/Qwen2.5-0.5B-Instruct",
     benchmark="gsm8k",
     retain=0.99,
     preset="balanced",
-    on_progress=on_progress,
+    on_progress=lambda ev: print(f"[{ev.phase}] {ev.event_type}"),
 )
-
-print(f"Status: {result.status}")
-print(f"Parameters pruned: {result.params_pruned:,} ({result.original_params:,} -> {result.final_params:,})")
-print(f"Accuracy: {result.final_accuracy*100:.2f}% (Baseline: {result.baseline_accuracy*100:.2f}%)")
-print(f"Retention: {result.accuracy_retention*100:.2f}%")
-print(f"Verified Checkpoint: {result.best_checkpoint}")
+print(result.status, result.params_pruned, f"{result.accuracy_retention * 100:.2f}%", result.best_checkpoint)
 ```
 
-### Object-Oriented Framework API
+For the object-oriented `PruneQuest` controller, see [examples/python-api.py](examples/python-api.py). For declarative YAML benchmarks, see [examples/qwen-gsm8k.yaml](examples/qwen-gsm8k.yaml) and validate with `prunequest benchmarks validate --spec benchmark.yaml`.
 
-For custom integrations and pipeline controllers:
+### Output Layout (Schema v2)
 
-```python
-from prunequest import PruneQuest
-
-quest = PruneQuest(
-    model="Qwen/Qwen2.5-Math-1.5B-Instruct",
-    benchmarks=["gsm8k"],
-    retain=0.99,
-    max_iterations=3,
-    split="smoke",
-)
-
-result = quest.run()
-
-print(f"Status: {result.status}")
-print(f"Best checkpoint exported to: {result.best_checkpoint}")
-print(f"Parameters pruned: {result.original_params - result.final_params:,}")
-print(f"Final accuracy retention: {result.accuracy_retention_pct:.2f}%")
+```text
+runs/<run_id>/
+├── best/                  # Standalone HF safetensors checkpoint
+├── manifest.json          # Schema v2 provenance, status, and metrics
+├── results.json           # Machine-readable metrics summary
+├── resolved_config.yaml   # Fully resolved configuration snapshot
+├── events.jsonl           # Structured event log (CLI + Studio SSE replay)
+├── experiments.db         # SQLite trial history
+├── pareto_frontier.json   # Accepted non-dominated checkpoints
+└── reports/               # summary.md, detailed_report.md, history.csv, plots/
 ```
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Entry["CLI / Python API / Studio"] --> Orch["UnifiedOptimizer<br/>(StrategyResolver + Preflight)"]
+    Orch -->|"joint"| JIPO["JIPO<br/>(sweep/)"]
+    Orch -->|"flap"| FLAP["FLAP<br/>(flap/)"]
+    Orch -->|"block"| Block["SearchController<br/>(core/ + pruning/)"]
+    JIPO & FLAP & Block --> Eval["ConstraintSuite<br/>(benchmarks/ + datasets/)"]
+    Eval -->|"accept"| Export["CheckpointExporter<br/>+ SubprocessValidator"]
+    Eval -->|"reject"| Rollback["Rollback / Step-back"]
+    Export --> Store["RunManager + EventLogger<br/>+ UnifiedReportGenerator"]
+```
+
+## Model Support & Empirical Results
+
+| Family | Adapter Location | Core Block | FLAP / JIPO | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Qwen 2 / 2.5 | `models/qwen2.py` | Verified | Verified | Also tested on 6 GB VRAM RTX 3050 |
+| Llama 2 / 3 / 3.1 / 3.2 | `models/llama.py` | Verified | Verified | Repo access may require HF auth |
+| Mistral / Zephyr | `models/mistral.py` | Verified | Verified | Standard dense decoder |
+| Gemma / Gemma-2 | `models/gemma.py` | Experimental | — | Norm sync experimental |
+| Phi-2 / Phi-3 / 3.5 | `models/phi.py` | Experimental | — | Partial rotary / fused projections |
+| MoE / Multimodal / Quantized | Discovery only | Rejected | Rejected | Pre-flight rejects structural pruning |
+
+Empirical **JIPO sweep** on `Qwen/Qwen2.5-Math-1.5B-Instruct` (RTX 3050 Laptop 6 GB VRAM, 512-sample GSM8K dev split, ≥ 95.0% retention constraint):
+
+| Checkpoint | Active Layers | Intermediate Size | Parameters | Compression | GSM8K Accuracy | Retention |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Baseline | 28 | 8,960 | 1,543.71M | 0.00% | 94.14% (482/512) | 100.00% |
+| `flap_only_iter_1` | 28 | 8,512 | 1,485.91M | -3.74% | 93.95% (481/512) | 99.79% |
+| `flap_only_iter_2` | 28 | 8,064 | 1,428.11M | -7.49% | 94.92% (486/512) | 100.83% |
+| `flap_only_iter_3` | 28 | 7,616 | 1,370.31M | -11.23% | 93.16% (477/512) | 98.96% |
+| `flap_only_iter_4` | 28 | 7,168 | 1,312.50M | -14.98% | 92.77% (475/512) | 98.55% |
+| **`flap_only_iter_5` (Best)** | **28** | **6,720** | **1,254.70M** | **-18.72%** | **90.43% (463/512)** | **96.06%** |
+
+## Documentation & Markdown Index
+
+Every Markdown document in this repository is indexed below:
+
+| File | Audience | Summary |
+| :--- | :--- | :--- |
+| [docs/index.md](docs/index.md) | Everyone | Documentation landing page and task router |
+| [docs/quickstart.md](docs/quickstart.md) | Users | Install, diagnostics, first run, custom datasets, and `lm-eval` in Studio |
+| [docs/compatibility.md](docs/compatibility.md) | Users & Contributors | Model adapter inventory, capability scopes, and hardware notes |
+| [docs/benchmarks.md](docs/benchmarks.md) | Users & Contributors | Split integrity, `lm-eval` calibration separation, and `BenchmarkSpec` |
+| [docs/pruning.md](docs/pruning.md) | Users & Contributors | Layer, FLAP, and JIPO pruning paths and correctness constraints |
+| [docs/architecture.md](docs/architecture.md) | Contributors & Agents | High-level package boundaries, persistence, and preflight estimation |
+| [docs/extending.md](docs/extending.md) | Contributors | Extension contracts for models, benchmarks, strategies, and Studio |
+| [AGENTS.md](AGENTS.md) | AI Agents | Working rules, setup commands, change constraints, and handoff checklist |
+| [docs/agent-codebase-map.md](docs/agent-codebase-map.md) | AI Agents & Devs | Full module map, CLI/alias table, invariants, and common gotchas |
+| [docs/workflows-and-internals.md](docs/workflows-and-internals.md) | AI Agents & Devs | Execution traces for Block, FLAP, JIPO, datasets, recovery, quantization, and runs |
+| [docs/studio-architecture.md](docs/studio-architecture.md) | AI Agents & Devs | Studio REST/SSE API table, job recovery, security middleware, frontend, and wheel build |
+| [docs/testing-and-ci.md](docs/testing-and-ci.md) | AI Agents & Devs | Test suites, Ruff config, offline fixture rules, and GitHub Actions matrix |
+| [docs/migration-v0.2.md](docs/migration-v0.2.md) | Maintainers | Historical v0.2 evolution notes (not current specification) |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contributors | Dev setup, Studio build, release wheel verification, and PR guidelines |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Community | Participation and conduct guidelines |
+| [SECURITY.md](SECURITY.md) | Security | Vulnerability disclosure process and local Studio security scope |
+| [CHANGELOG.md](CHANGELOG.md) | Users & Maintainers | Release history and unreleased changes |
+| [.github/pull_request_template.md](.github/pull_request_template.md) | Contributors | Pull request checklist template |
+| [.github/ISSUE_TEMPLATE/bug_report.md](.github/ISSUE_TEMPLATE/bug_report.md) | Users | Bug report issue template |
+| [.github/ISSUE_TEMPLATE/feature_request.md](.github/ISSUE_TEMPLATE/feature_request.md) | Users | Feature request issue template |
 
 ---
 
-## Declarative Benchmark Specifications
-
-PruneQuest allows custom benchmarks to be specified via declarative YAML:
-
-```yaml
-version: 1
-name: custom_qa
-dataset:
-  path: json
-  data_files: data/qa.jsonl
-prompt_template: "Question: {question}\nAnswer:"
-scoring:
-  metric: exact_match
-splits:
-  dev:
-    samples: 100
-  test:
-    samples: 500
-```
-
-Validate and preview YAML specs using the CLI:
-
-```bash
-prunequest benchmarks validate --spec benchmark.yaml
-prunequest benchmarks preview --spec benchmark.yaml --limit 3
-```
-
----
-
-## Contributing
-
-Contributions are warmly welcomed! Please see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for details on filing issues, opening PRs, and running tests.
-
----
-
-## License
-
-PruneQuest is licensed under the [Apache-2.0 License](LICENSE).
+<p align="center">
+  Maintained by <a href="https://github.com/kaushikharsh99">@kaushikharsh99</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">Apache-2.0 License</a>
+</p>
