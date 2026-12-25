@@ -192,7 +192,8 @@ export const HomePage: React.FC<HomePageProps> = ({
                       {run.compression_pct > 0 ? `-${run.compression_pct.toFixed(1)}%` : '—'}
                     </td>
                     <td className="py-3 px-3 font-semibold text-stone-900">
-                      {run.accuracy_retention_pct > 0
+                      {run.accuracy_retention_pct != null &&
+                      (run.accuracy_retention_pct > 0 || run.status === 'completed' || run.status === 'failed')
                         ? `${run.accuracy_retention_pct.toFixed(1)}%`
                         : '—'}
                     </td>

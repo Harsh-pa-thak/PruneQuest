@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { DatasetPreview } from '../components/DatasetPreview';
 import {
   Sparkles,
@@ -52,7 +52,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
   const [calibrationDataset, setCalibrationDataset] = useState<string>('');
   const [metric, setMetric] = useState<string>('');
   const [customSplit, setCustomSplit] = useState<string>('');
-  const [extraConstraints, setExtraConstraints] = useState<Array<{ benchmark: string; retention: number }>>([]);
+  const nextConstraintIdRef = useRef<number>(1);
+  const [extraConstraints, setExtraConstraints] = useState<
+    Array<{ id: string; benchmark: string; retention: number; retentionInput: string }>
+  >([]);
 
   // Catalog & Inspection State
   const [benchmarks, setBenchmarks] = useState<BenchmarkInfo[]>([]);
@@ -137,7 +140,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
           metric: metric.trim() || undefined,
           split: customSplit.trim() || undefined,
           model_revision: modelRevision.trim() || undefined,
-          benchmark_constraints: extraConstraints.length > 0 ? extraConstraints : undefined,
+          benchmark_constraints:
+          extraConstraints.length > 0
+            ? extraConstraints.map(({ benchmark, retention: r }) => ({ benchmark, retention: r }))
+            : undefined,
         };
         const plan = await runPreflight(req, controller.signal);
         if (!controller.signal.aborted) {
@@ -200,7 +206,10 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
         metric: metric.trim() || undefined,
         split: customSplit.trim() || undefined,
         model_revision: modelRevision.trim() || undefined,
-        benchmark_constraints: extraConstraints.length > 0 ? extraConstraints : undefined,
+        benchmark_constraints:
+          extraConstraints.length > 0
+            ? extraConstraints.map(({ benchmark, retention: r }) => ({ benchmark, retention: r }))
+            : undefined,
       };
       const res = await startOptimization(req);
       onStartJob(res.run_id);
@@ -322,7 +331,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   • {modelReport.tier}
                   {modelReport.revision && <span className="ml-1 font-mono">({modelReport.revision})</span>}
                   {modelReport.error && <p className="mt-1 break-words">{modelReport.error}</p>}
-                  {modelReport.estimated_params && (
+                  {modelReport.estimated_params != null && modelReport.estimated_params > 0 && (
                     <span className="ml-1 text-stone-600">
                       (~{(modelReport.estimated_params / 1e9).toFixed(2)}B params, ~
                       {modelReport.estimated_weights_gb} GB weights)
@@ -691,10 +700,16 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                 </label>
                 <input
                   type="number"
-                  value={batchSize || ''}
-                  onChange={(e) =>
-                    setBatchSize(e.target.value ? parseInt(e.target.value) : undefined)
-                  }
+                  min="1"
+                  value={batchSize ?? ''}
+                  onChange={(e) => {
+                    if (!e.target.value) {
+                      setBatchSize(undefined);
+                      return;
+                    }
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    setBatchSize(Number.isFinite(parsed) && parsed >= 1 ? parsed : undefined);
+                  }}
                   placeholder="Auto (based on VRAM)"
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
                 />
@@ -704,10 +719,16 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                 <label className="block font-medium text-stone-700 mb-1">Max Iterations</label>
                 <input
                   type="number"
-                  value={maxIterations || ''}
-                  onChange={(e) =>
-                    setMaxIterations(e.target.value ? parseInt(e.target.value) : undefined)
-                  }
+                  min="1"
+                  value={maxIterations ?? ''}
+                  onChange={(e) => {
+                    if (!e.target.value) {
+                      setMaxIterations(undefined);
+                      return;
+                    }
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    setMaxIterations(Number.isFinite(parsed) && parsed >= 1 ? parsed : undefined);
+                  }}
                   placeholder="Auto (based on preset)"
                   className="w-full px-3 py-2 rounded-lg border border-surface-border bg-white"
                 />
@@ -751,21 +772,42 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                   <label className="font-medium text-stone-700">Additional Benchmark Retention Constraints (#82)</label>
                   <button
                     type="button"
-                    onClick={() => setExtraConstraints([...extraConstraints, { benchmark: 'arc_challenge', retention: 0.95 }])}
+                    onClick={() => {
+                      const used = new Set([
+                        ...(benchmarkSource === 'native' ? [selectedBenchmark] : []),
+                        ...extraConstraints.map((item) => item.benchmark),
+                      ]);
+                      const candidates = [
+                        'arc_challenge',
+                        'hellaswag',
+                        'mmlu',
+                        'winogrande',
+                        'gsm8k',
+                        ...benchmarks.map((b) => b.name),
+                      ];
+                      const nextBenchmark = candidates.find((name) => !used.has(name)) ?? '';
+                      const id = `constraint-${nextConstraintIdRef.current++}`;
+                      setExtraConstraints([
+                        ...extraConstraints,
+                        { id, benchmark: nextBenchmark, retention: 0.95, retentionInput: '0.95' },
+                      ]);
+                    }}
                     className="text-sage-700 hover:text-sage-900 font-semibold"
                   >
                     + Add Constraint
                   </button>
                 </div>
-                {extraConstraints.map((c, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
+                {extraConstraints.map((c) => (
+                  <div key={c.id} className="flex items-center gap-2">
                     <input
                       type="text"
                       value={c.benchmark}
                       onChange={(e) => {
-                        const next = [...extraConstraints];
-                        next[idx] = { ...next[idx], benchmark: e.target.value };
-                        setExtraConstraints(next);
+                        setExtraConstraints((prev) =>
+                          prev.map((item) =>
+                            item.id === c.id ? { ...item, benchmark: e.target.value } : item
+                          )
+                        );
                       }}
                       placeholder="Benchmark name"
                       className="flex-1 px-3 py-1.5 rounded-lg border border-surface-border bg-white"
@@ -775,17 +817,43 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
                       step="0.01"
                       min="0.5"
                       max="1.0"
-                      value={c.retention}
+                      value={c.retentionInput}
                       onChange={(e) => {
-                        const next = [...extraConstraints];
-                        next[idx] = { ...next[idx], retention: parseFloat(e.target.value) || 0.95 };
-                        setExtraConstraints(next);
+                        const raw = e.target.value;
+                        const parsed = Number.parseFloat(raw);
+                        setExtraConstraints((prev) =>
+                          prev.map((item) =>
+                            item.id === c.id
+                              ? {
+                                  ...item,
+                                  retentionInput: raw,
+                                  retention:
+                                    Number.isFinite(parsed) && parsed > 0 && parsed <= 1
+                                      ? parsed
+                                      : item.retention,
+                                }
+                              : item
+                          )
+                        );
+                      }}
+                      onBlur={() => {
+                        setExtraConstraints((prev) =>
+                          prev.map((item) => {
+                            if (item.id !== c.id) return item;
+                            const parsed = Number.parseFloat(item.retentionInput);
+                            return Number.isFinite(parsed) && parsed > 0 && parsed <= 1
+                              ? item
+                              : { ...item, retentionInput: String(item.retention) };
+                          })
+                        );
                       }}
                       className="w-24 px-3 py-1.5 rounded-lg border border-surface-border bg-white"
                     />
                     <button
                       type="button"
-                      onClick={() => setExtraConstraints(extraConstraints.filter((_, i) => i !== idx))}
+                      onClick={() =>
+                        setExtraConstraints((prev) => prev.filter((item) => item.id !== c.id))
+                      }
                       className="text-rose-600 font-semibold px-2"
                     >
                       Remove

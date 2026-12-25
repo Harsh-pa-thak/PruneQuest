@@ -4,7 +4,7 @@ import { SystemInfo } from '../types';
 
 interface NavbarProps {
   currentTab: string;
-  onSelectTab: (tab: string) => void;
+  onSelectTab: (tab: string, runId?: string) => void;
   hasActiveJob: boolean;
   activeRunId?: string;
   systemInfo?: SystemInfo;
@@ -101,7 +101,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* Active Job Alert */}
           {hasActiveJob && (
             <button
-              onClick={() => onSelectTab('running')}
+              onClick={() => onSelectTab('running', activeRunId)}
               className="flex items-center gap-2 bg-sage-50 border border-sage-200 px-3 py-1 rounded-full text-xs font-semibold text-sage-900 hover:bg-sage-100 transition-colors"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />

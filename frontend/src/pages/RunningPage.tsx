@@ -72,7 +72,10 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
         try {
           const evData: OptimizationEventPayload = JSON.parse(msg.data);
           if (msg.lastEventId) {
-            lastEventIdRef.current = parseInt(msg.lastEventId);
+            const parsed = Number.parseInt(msg.lastEventId, 10);
+            if (Number.isFinite(parsed)) {
+              lastEventIdRef.current = parsed;
+            }
           }
           setEvents((prev) => [...prev, evData]);
         } catch (e) {
@@ -288,7 +291,7 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
             {measuredRetention > 0 ? `${measuredRetention.toFixed(1)}%` : '—'}
           </div>
           <p className="text-[11px] text-stone-500 mt-1">
-            Target: ≥ {runDetails?.retention_target_pct || 99.0}%
+            Target: ≥ {runDetails?.retention_target_pct ?? 99.0}%
           </p>
         </div>
 
@@ -314,15 +317,15 @@ export const RunningPage: React.FC<RunningPageProps> = ({ runId, onNavigate }) =
             <Activity className="w-4 h-4 text-sage-600" />
           </div>
           <div className="text-2xl font-extrabold text-stone-900">
-            {runDetails?.final_accuracy
+            {runDetails?.final_accuracy != null
               ? `${(runDetails.final_accuracy * 100).toFixed(1)}%`
-              : runDetails?.baseline_accuracy
+              : runDetails?.baseline_accuracy != null
               ? `${(runDetails.baseline_accuracy * 100).toFixed(1)}%`
               : 'Testing...'}
           </div>
           <p className="text-[11px] text-stone-500 mt-1">
             Baseline:{' '}
-            {runDetails?.baseline_accuracy
+            {runDetails?.baseline_accuracy != null
               ? `${(runDetails.baseline_accuracy * 100).toFixed(1)}%`
               : 'Establishing'}
           </p>

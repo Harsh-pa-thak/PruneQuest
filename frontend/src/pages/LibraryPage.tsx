@@ -131,8 +131,8 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
         r.benchmark.toLowerCase().includes(search.toLowerCase())
     )
     .sort((a, b) => {
-      if (sortKey === 'newest') return b.created_at.localeCompare(a.created_at);
-      if (sortKey === 'oldest') return a.created_at.localeCompare(b.created_at);
+      if (sortKey === 'newest') return (b.created_at ?? '').localeCompare(a.created_at ?? '');
+      if (sortKey === 'oldest') return (a.created_at ?? '').localeCompare(b.created_at ?? '');
       if (sortKey === 'compression') return b.compression_pct - a.compression_pct;
       if (sortKey === 'retention') return b.accuracy_retention_pct - a.accuracy_retention_pct;
       return 0;
@@ -276,7 +276,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
               Accuracy Retention Difference:{' '}
               <span className="font-semibold">{comparisonResult.retention_diff_pct}%</span>
             </p>
-            {comparisonResult.compatibility_notes.length > 0 && (
+            {(comparisonResult.compatibility_notes?.length ?? 0) > 0 && (
               <p className="text-amber-800">
                 Notice: {comparisonResult.compatibility_notes.join(' • ')}
               </p>
@@ -392,7 +392,8 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onNavigate }) => {
                       {run.compression_pct > 0 ? `-${run.compression_pct.toFixed(1)}%` : '—'}
                     </td>
                     <td className="py-3 px-3 font-semibold text-stone-900">
-                      {run.accuracy_retention_pct > 0
+                      {run.accuracy_retention_pct != null &&
+                      (run.accuracy_retention_pct > 0 || run.status === 'completed' || run.status === 'failed')
                         ? `${run.accuracy_retention_pct.toFixed(1)}%`
                         : '—'}
                     </td>

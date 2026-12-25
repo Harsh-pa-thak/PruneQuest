@@ -147,6 +147,7 @@ class DatasetInspector:
         screening_size: int = 64,
         dev_size: int = 512,
         seed: int = 42,
+        split: Optional[str] = None,
     ) -> DatasetValidationReport:
         """
         Validates schema, fields, scorer, and partition integrity.
@@ -157,7 +158,7 @@ class DatasetInspector:
         partition_counts = {}
 
         try:
-            resolved = DatasetSourceResolver.resolve(source)
+            resolved = DatasetSourceResolver.resolve(source, split=split)
         except Exception as e:
             return DatasetValidationReport(
                 is_valid=False,

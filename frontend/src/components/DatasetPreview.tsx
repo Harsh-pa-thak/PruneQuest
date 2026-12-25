@@ -29,6 +29,7 @@ export function DatasetPreview({ input, onValidationChange }: DatasetPreviewProp
     onValidationChange(false);
     setSamples([]);
     setError(null);
+    setValidating(false);
     setLoading(true);
 
     const [report, preview] = await Promise.allSettled([
@@ -52,6 +53,7 @@ export function DatasetPreview({ input, onValidationChange }: DatasetPreviewProp
     request.current = controller;
     setValidationError(null);
     setValidation(null);
+    setLoading(false);
     setValidating(true);
     onValidationChange(false);
     try {

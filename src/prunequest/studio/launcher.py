@@ -47,7 +47,14 @@ def wait_for_server_ready(host: str, port: int, timeout: float = 10.0) -> bool:
     """Polls TCP connection until server is listening or timeout expires."""
     start_time = time.time()
     # Normalize host for local socket connection
-    check_host = "127.0.0.1" if host in ("0.0.0.0", "localhost") else host
+    if host == "0.0.0.0":
+        check_host = "127.0.0.1"
+    elif host == "::":
+        check_host = "::1"
+    elif host.startswith("[") and host.endswith("]"):
+        check_host = host[1:-1]
+    else:
+        check_host = host
     while time.time() - start_time < timeout:
         try:
             with socket.create_connection((check_host, port), timeout=0.5):

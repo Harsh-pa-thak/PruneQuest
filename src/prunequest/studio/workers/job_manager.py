@@ -77,8 +77,14 @@ class StudioJob:
                         "accuracy_retention_pct",
                         event.payload.get("accuracy_retention", 0.0),
                     ),
-                    "best_compression": event.payload.get("best_compression", 0.0),
-                    "step": event.payload.get("iteration", 0),
+                    "best_compression": event.payload.get(
+                        "best_compression",
+                        event.payload.get("compression_pct", 0.0),
+                    ),
+                    "step": event.payload.get(
+                        "iteration",
+                        event.payload.get("candidate_index", 0),
+                    ),
                 })
             elif event.event_type == EventCategory.CANDIDATE_ACCEPTED:
                 self.progress["last_decision"] = "accepted"
@@ -348,6 +354,7 @@ class JobManager:
                 target_column=params.get("target_column"),
                 metric=params.get("metric"),
                 calibration_dataset=params.get("calibration_dataset"),
+                benchmark_constraints=params.get("benchmark_constraints"),
                 no_progress=True,
                 on_progress=_on_event,
                 cancel_check=job.is_cancelled,

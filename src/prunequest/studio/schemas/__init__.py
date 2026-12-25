@@ -68,7 +68,7 @@ class OptimizationPreflightRequest(BaseModel):
     input_column: Optional[str] = None
     target_column: Optional[str] = None
     metric: Optional[str] = None
-    retain: float = 0.99
+    retain: float = Field(default=0.99, gt=0.0, le=1.0)
     preset: str = "balanced"
     strategy: str = "auto"
     device: str = "auto"
@@ -108,7 +108,7 @@ class StartOptimizationRequest(BaseModel):
     input_column: Optional[str] = None
     target_column: Optional[str] = None
     metric: Optional[str] = None
-    retain: float = 0.99
+    retain: float = Field(default=0.99, gt=0.0, le=1.0)
     preset: str = "balanced"
     strategy: str = "auto"
     device: str = "auto"

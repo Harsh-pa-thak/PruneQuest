@@ -138,9 +138,22 @@ export interface RunArtifactsResponse {
   pareto_frontier_json?: string | null;
 }
 
+export interface ActiveOptimizationJob {
+  job_id: string;
+  run_id: string;
+  status: string;
+  model_id: string;
+  benchmark: string;
+  retention_target_pct: number;
+  created_at: string;
+  started_at?: string | null;
+  progress: Record<string, any>;
+  error?: string | null;
+}
+
 export type ActiveOptimization =
   | { active: false; job: null }
-  | { active: true; job: { run_id: string; model_id: string; benchmark: string; retention_target_pct: number } };
+  | { active: true; job: ActiveOptimizationJob };
 
 export interface RunSummaryItem {
   run_id: string;

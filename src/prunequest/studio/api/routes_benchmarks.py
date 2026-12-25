@@ -133,6 +133,7 @@ def validate_dataset(req: DatasetActionRequest):
             source=req.source,
             explicit_input=req.input_column,
             explicit_target=req.target_column,
+            split=req.split,
         )
         return {
             "valid": report.is_valid,

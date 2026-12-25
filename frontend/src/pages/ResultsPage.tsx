@@ -69,7 +69,16 @@ export const ResultsPage: React.FC<ResultsPageProps> = ({ runId, onNavigate }) =
 
     fetchRunArtifacts(runId, signal)
       .then((data) => {
-        if (!signal.aborted) setArtifacts(data);
+        if (!signal.aborted) {
+          setArtifacts(data);
+          if (data.resolved_config_yaml) {
+            setActiveArtifactTab('config');
+          } else if (data.history_csv) {
+            setActiveArtifactTab('history');
+          } else if (data.pareto_frontier_json) {
+            setActiveArtifactTab('pareto');
+          }
+        }
       })
       .catch(() => {});
 
@@ -96,16 +105,36 @@ model = AutoModelForCausalLM.from_pretrained(
 ` : '';
 
   const handleCopySnippet = () => {
-    navigator.clipboard.writeText(pythonSnippet);
-    setCopiedSnippet(true);
-    setTimeout(() => setCopiedSnippet(false), 2000);
+    if (!navigator.clipboard?.writeText) {
+      setActionError('Clipboard access is unavailable in this browser context.');
+      return;
+    }
+    navigator.clipboard
+      .writeText(pythonSnippet)
+      .then(() => {
+        setCopiedSnippet(true);
+        setTimeout(() => setCopiedSnippet(false), 2000);
+      })
+      .catch((e: any) => {
+        setActionError(`Could not copy snippet: ${e?.message || 'clipboard permission denied'}`);
+      });
   };
 
   const handleCopyPath = () => {
     if (!bestCheckpointPath) return;
-    navigator.clipboard.writeText(bestCheckpointPath);
-    setCopiedPath(true);
-    setTimeout(() => setCopiedPath(false), 2000);
+    if (!navigator.clipboard?.writeText) {
+      setActionError('Clipboard access is unavailable in this browser context.');
+      return;
+    }
+    navigator.clipboard
+      .writeText(bestCheckpointPath)
+      .then(() => {
+        setCopiedPath(true);
+        setTimeout(() => setCopiedPath(false), 2000);
+      })
+      .catch((e: any) => {
+        setActionError(`Could not copy path: ${e?.message || 'clipboard permission denied'}`);
+      });
   };
 
   const handleDownloadReport = () => {

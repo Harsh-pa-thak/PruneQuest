@@ -71,7 +71,7 @@ export const App: React.FC = () => {
     <div className="min-h-screen bg-surface-50 text-stone-800 flex flex-col font-sans selection:bg-sage-200">
       <Navbar
         currentTab={currentTab}
-        onSelectTab={(tab) => handleNavigate(tab)}
+        onSelectTab={handleNavigate}
         hasActiveJob={activeJob.active}
         activeRunId={activeJob.active && activeJob.job ? activeJob.job.run_id : activeRunId}
         systemInfo={systemInfo}
