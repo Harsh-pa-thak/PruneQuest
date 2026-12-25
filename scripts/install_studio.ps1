@@ -40,10 +40,10 @@ $VenvPython = Join-Path $InstallDir "Scripts\python.exe"
 # 3. Upgrade pip and install prunequest[studio]
 Write-Host "Installing PruneQuest Studio package..."
 & $VenvPython -m pip install --upgrade pip setuptools wheel
-if (Test-Path "pyproject.toml") {
+if ((Test-Path "pyproject.toml") -and (Test-Path "src\prunequest\__init__.py")) {
     & $VenvPython -m pip install ".[studio]"
 } else {
-    & $VenvPython -m pip install "prunequest[studio]"
+    & $VenvPython -m pip install "prunequest[studio] @ git+https://github.com/kaushikharsh99/PruneQuest.git"
 }
 
 Write-Host "==========================================================" -ForegroundColor Green

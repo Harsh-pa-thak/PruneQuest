@@ -1,6 +1,6 @@
 # Studio Architecture
 
-PruneQuest Studio is an optional, local-first web interface (`pip install 'prunequest[studio]'`) composed of a FastAPI + SSE backend (`src/prunequest/studio/`) and a React + TypeScript + Vite frontend (`frontend/`). Compiled static assets are checked into `src/prunequest/studio/static/` and shipped inside the Python wheel.
+PruneQuest Studio is an optional, local-first web interface (`pip install "prunequest[studio] @ git+https://github.com/kaushikharsh99/PruneQuest.git"` or `pip install -e ".[studio]"` from a checkout) composed of a FastAPI + SSE backend (`src/prunequest/studio/`) and a React + TypeScript + Vite frontend (`frontend/`). Compiled static assets are checked into `src/prunequest/studio/static/` and shipped inside the Python wheel.
 
 ## Backend components (`src/prunequest/studio/`)
 

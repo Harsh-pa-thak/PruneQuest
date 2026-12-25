@@ -117,7 +117,7 @@ class QuantizedExporter:
             if not cls._has_module("bitsandbytes"):
                 raise ImportError(
                     "bitsandbytes quantization requires the 'bitsandbytes' package. "
-                    "Install with: pip install 'prunequest[quantization]'"
+                    "Install with: pip install \"prunequest[quantization] @ git+https://github.com/kaushikharsh99/PruneQuest.git\""
                 )
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig

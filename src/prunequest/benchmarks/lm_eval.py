@@ -51,7 +51,7 @@ class LMEvalBenchmarkAdapter(BaseBenchmark):
         super().__init__(name=task_name, seed=seed)
         if not LM_EVAL_AVAILABLE:
             raise BenchmarkError(
-                "lm-evaluation-harness is not installed. Install via `pip install 'prunequest[eval]'`."
+                "lm-evaluation-harness is not installed. Install via `pip install 'prunequest[eval] @ git+https://github.com/kaushikharsh99/PruneQuest.git'` (or `pip install -e '.[eval]'` from a checkout)."
             )
         self.task_name = task_name
         self.num_fewshot = num_fewshot
@@ -143,7 +143,7 @@ class LMEvalBenchmarkAdapter(BaseBenchmark):
     def task_manager(self) -> Any:
         if not LM_EVAL_AVAILABLE or TaskManager is None:
             raise BenchmarkError(
-                "lm-evaluation-harness is not installed. Install via `pip install 'prunequest[eval]'`."
+                "lm-evaluation-harness is not installed. Install via `pip install 'prunequest[eval] @ git+https://github.com/kaushikharsh99/PruneQuest.git'` (or `pip install -e '.[eval]'` from a checkout)."
             )
         if self._task_manager is None:
             self._task_manager = TaskManager()
@@ -177,7 +177,7 @@ class LMEvalBenchmarkAdapter(BaseBenchmark):
     ) -> EvaluationResult:
         if not LM_EVAL_AVAILABLE or HFLM is None or simple_evaluate is None:
             raise BenchmarkError(
-                "lm-evaluation-harness is not installed. Install via `pip install 'prunequest[eval]'`."
+                "lm-evaluation-harness is not installed. Install via `pip install 'prunequest[eval] @ git+https://github.com/kaushikharsh99/PruneQuest.git'` (or `pip install -e '.[eval]'` from a checkout)."
             )
 
         limit = self.partition_sizes.get(split_name)
@@ -311,7 +311,7 @@ class LMEvalBenchmarkAdapter(BaseBenchmark):
         if not LM_EVAL_AVAILABLE or TaskManager is None:
             return {
                 "task_name": task_name,
-                "error": "lm-evaluation-harness is not installed. Install via `pip install 'prunequest[eval]'`.",
+                "error": "lm-evaluation-harness is not installed. Install via `pip install 'prunequest[eval] @ git+https://github.com/kaushikharsh99/PruneQuest.git'` (or `pip install -e '.[eval]'` from a checkout).",
             }
         tm = TaskManager()
         try:

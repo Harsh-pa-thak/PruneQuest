@@ -87,9 +87,9 @@ def launch_studio(
         console.print(
             "[bold red]Studio dependencies not found.[/bold red]\n\n"
             "PruneQuest Studio requires FastAPI and Uvicorn. Install them with:\n\n"
-            "    [bold green]pip install \"prunequest[studio]\"[/bold green]\n"
-            "or:\n"
-            "    [bold green]uv tool install \"prunequest[studio]\"[/bold green]\n"
+            "    [bold green]pip install \"prunequest[studio] @ git+https://github.com/kaushikharsh99/PruneQuest.git\"[/bold green]\n"
+            "or from a local checkout:\n"
+            "    [bold green]pip install -e \".[studio]\"[/bold green]\n"
         )
         sys.exit(1)
 

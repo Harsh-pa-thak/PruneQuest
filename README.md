@@ -17,7 +17,8 @@
 </p>
 
 ```bash
-pip install "prunequest[studio]"
+# Not published on PyPI yet — install directly from GitHub
+pip install "prunequest[studio] @ git+https://github.com/kaushikharsh99/PruneQuest.git"
 
 # Launch the local web UI at http://127.0.0.1:8765
 prunequest studio
@@ -56,6 +57,29 @@ Run `prunequest studio` (or `prunequest studio --port 9000 --no-browser`) for a 
 </p>
 
 ## Installation
+
+> [!IMPORTANT]
+> `prunequest` is not published on PyPI yet (`pip install prunequest` will fail). Install directly from GitHub or from a local checkout.
+
+**From GitHub (no clone required):**
+
+```bash
+pip install "prunequest[studio] @ git+https://github.com/kaushikharsh99/PruneQuest.git"
+```
+
+**Or use the Studio bootstrap script (isolated venv in `~/.prunequest/studio-env`):**
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/kaushikharsh99/PruneQuest/main/scripts/install_studio.sh | bash
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/kaushikharsh99/PruneQuest/main/scripts/install_studio.ps1 | iex
+```
+
+**From a local checkout:**
 
 ```bash
 git clone https://github.com/kaushikharsh99/PruneQuest.git

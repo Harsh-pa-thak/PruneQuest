@@ -399,7 +399,7 @@ export const NewOptimizationPage: React.FC<NewOptimizationPageProps> = ({ onStar
               </div>
               {needsLmEval && (
                 <p id="lm-eval-hint" className="text-xs text-stone-700">
-                  To enable LM Eval benchmarks, run <code>pip install 'prunequest[eval]'</code> in
+                  To enable LM Eval benchmarks, run <code>pip install &quot;prunequest[eval] @ git+https://github.com/kaushikharsh99/PruneQuest.git&quot;</code> (or <code>pip install -e &quot;.[eval]&quot;</code> from a checkout) in
                   the environment running Studio, then restart Studio.
                 </p>
               )}

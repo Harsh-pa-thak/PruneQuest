@@ -133,7 +133,7 @@ def doctor():
     else:
         table.add_row(
             "Optional Extra: lm-eval",
-            "[yellow]Not Installed (Optional: install with pip install 'prunequest[eval]')[/yellow]"
+            "[yellow]Not Installed (Optional: pip install \"prunequest[eval] @ git+https://github.com/kaushikharsh99/PruneQuest.git\")[/yellow]"
         )
 
     # Writable Directories

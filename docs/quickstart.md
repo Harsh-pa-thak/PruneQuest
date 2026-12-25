@@ -58,7 +58,7 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for editable installation, linting, an
 ## LM Eval benchmarks in Studio
 
 Native benchmarks such as `gsm8k` work without the `eval` extra. If Studio
-shows an LM Eval benchmark as unavailable, run `pip install 'prunequest[eval]'`
+shows an LM Eval benchmark as unavailable, run `pip install "prunequest[eval] @ git+https://github.com/kaushikharsh99/PruneQuest.git"` (or `pip install -e ".[eval]"` from a checkout)
 in the environment running Studio, then restart Studio.
 
 ## Use a custom dataset in Studio

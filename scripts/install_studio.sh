@@ -38,10 +38,10 @@ mkdir -p "$(dirname "$INSTALL_DIR")"
 # 3. Upgrade pip and install prunequest with studio extra
 echo "Installing PruneQuest Studio..."
 "$INSTALL_DIR/bin/python" -m pip install --upgrade pip setuptools wheel
-if [ -f "pyproject.toml" ]; then
+if [ -f "pyproject.toml" ] && [ -f "src/prunequest/__init__.py" ]; then
     "$INSTALL_DIR/bin/python" -m pip install ".[studio]"
 else
-    "$INSTALL_DIR/bin/python" -m pip install "prunequest[studio]"
+    "$INSTALL_DIR/bin/python" -m pip install "prunequest[studio] @ git+https://github.com/kaushikharsh99/PruneQuest.git"
 fi
 
 # 4. Link launcher binary to ~/.local/bin if available
