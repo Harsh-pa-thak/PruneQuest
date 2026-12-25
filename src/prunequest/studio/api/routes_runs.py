@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from prunequest.export.frontier import FrontierManager
 from prunequest.runs import RunDetails, RunManager, RunSummary
+from prunequest.studio.security import validate_safe_path
 from prunequest.studio.workers import JobManager, JobConflictError, StudioJob
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
@@ -252,16 +253,26 @@ def get_run_frontier(run_id: str):
 @router.post("/{run_id}/frontier/export")
 def export_run_frontier(run_id: str, req: FrontierExportRequest):
     """Exports a chosen checkpoint from the Pareto frontier after verification (#81)."""
-    run_dir, _ = _resolve_run(JobManager(), run_id)
+    mgr = JobManager()
+    run_dir, _ = _resolve_run(mgr, run_id)
     if run_dir is None or not run_dir.is_dir():
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
     target_dir = req.output_dir or str(run_dir / "exports" / req.iteration_id)
+
+    def _check_path(path: str) -> str:
+        # A Studio job can have a custom output path, so its run may be outside runs_root.
+        try:
+            return validate_safe_path(path, str(run_dir))
+        except ValueError:
+            return validate_safe_path(path, mgr.runs_root)
+
     try:
         return FrontierManager.export_frontier_checkpoint(
             str(run_dir),
             iteration_id=req.iteration_id,
             output_dir=target_dir,
             validate=req.validate_checkpoint,
+            check_path=_check_path,
         )
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))

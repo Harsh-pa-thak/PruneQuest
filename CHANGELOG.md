@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - FLAP and JIPO now use the configured development benchmark for baseline and candidate acceptance, and persist its identity with results.
 - Benchmark partitions now follow the configured calibration sizes, so calibration/screening rows no longer leak into the acceptance slice; datasets smaller than the configured partitions shrink the dev slice instead of aborting, and the configured batch size is used for generation.
 - Evaluation no longer touches CUDA state when the run targets a CPU device.
+- The Studio frontier export only reads from and writes to the run directory or the runs root. Other paths return 400.
 - Experiment databases created before benchmark tracking existed stay resumable: rows with NULL `benchmark` / `benchmark_metric` are still returned on resume instead of being filtered out.
 
 ## [0.2.0] - 2026-11-09

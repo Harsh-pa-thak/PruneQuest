@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from prunequest.export.validation import CheckpointValidator
 
@@ -75,7 +75,14 @@ class FrontierManager:
         iteration_id: str,
         output_dir: str,
         validate: bool = True,
+        check_path: Optional[Callable[[str], str]] = None,
     ) -> Dict[str, Any]:
+        """
+        Copies a frontier checkpoint to output_dir.
+
+        check_path is called with the source and the destination. It returns the path to use,
+        or raises ValueError if the path is not allowed.
+        """
         frontier = cls.list_frontier(run_dir)
         target = next((pt for pt in frontier if pt["iteration_id"] == iteration_id), None)
         if target is None:
@@ -86,6 +93,10 @@ class FrontierManager:
             raise FileNotFoundError(
                 f"Checkpoint artifact for '{iteration_id}' is missing on disk: '{ckpt_path}'."
             )
+
+        if check_path is not None:
+            ckpt_path = check_path(ckpt_path)
+            output_dir = check_path(output_dir)
 
         if validate:
             ok, msg = CheckpointValidator.validate(ckpt_path)
