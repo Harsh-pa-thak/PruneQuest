@@ -2,7 +2,10 @@
   <img src="docs/assets/banner.png" alt="PruneQuest Banner" width="100%">
 </p>
 
-<h1 align="center">PruneQuest</h1>
+<h1 align="center">
+  <img src="docs/assets/logo.svg" alt="PruneQuest Logo" width="38" height="38" align="absmiddle">
+  PruneQuest
+</h1>
 
 <p align="center">
   <strong>Benchmark-driven structural pruning for LLMs — physically deletes layers and channels while enforcing accuracy retention constraints.</strong>

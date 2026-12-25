@@ -46,9 +46,17 @@ export const Navbar: React.FC<NavbarProps> = ({
             }}
             className="flex items-center gap-2.5 group text-left"
           >
-            <div className="w-8 h-8 rounded-lg bg-sage-700 flex items-center justify-center text-white font-bold text-sm shadow-sm group-hover:bg-sage-800 transition-colors">
-              PQ
-            </div>
+            <svg
+              viewBox="0 0 128 128"
+              fill="none"
+              aria-hidden="true"
+              className="w-8 h-8 flex-shrink-0 transition-transform group-hover:scale-105"
+            >
+              <path d="M64 62 C64 36 46 20 22 22 C22 46 38 64 64 62 Z" fill="#4A7C59" />
+              <path d="M64 62 C64 32 84 14 108 16 C108 42 90 62 64 62 Z" fill="#8CC462" />
+              <rect x="38" y="68" width="52" height="44" rx="14" fill="#1E4631" />
+              <rect x="52" y="82" width="24" height="16" rx="5" fill="#F6F8F1" />
+            </svg>
             <div>
               <span className="font-semibold text-stone-900 tracking-tight text-base group-hover:text-sage-800 transition-colors">
                 PruneQuest Studio
