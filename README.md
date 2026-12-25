@@ -47,30 +47,13 @@ Instead of masking weights in place, PruneQuest **physically removes transformer
 
 Run `prunequest studio` (or `prunequest studio --port 9000 --no-browser`) for a local browser dashboard bound to `127.0.0.1`. Closing the tab never stops an active run, and restarting Studio marks in-flight jobs `interrupted` so you can resume explicitly.
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/assets/studio-overview.png" alt="PruneQuest Studio Overview Dashboard"><br>
-      <sub><b>Overview</b> — hardware status, completed runs, peak compression, and recent experiments</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/studio-new-optimization.png" alt="PruneQuest Studio New Optimization Page"><br>
-      <sub><b>New Optimization</b> — live architecture inspection, benchmark catalog, and custom dataset onboarding</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/assets/studio-library.png" alt="PruneQuest Studio Experiment Library Comparison"><br>
-      <sub><b>Experiment Library</b> — filter, sort, delete inactive runs, and compare checkpoints side by side</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/studio-results.png" alt="PruneQuest Studio Results and Pareto Frontier"><br>
-      <sub><b>Results &amp; Pareto Frontier</b> — KPIs, verified checkpoint snippet, frontier export, and run artifacts</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/assets/studio-dashboard.png" alt="PruneQuest Studio Dashboard" width="100%">
+</p>
 
-<sub>Displayed run metrics correspond to the empirical <code>Qwen/Qwen2.5-Math-1.5B-Instruct</code> JIPO sweep results listed below (512-sample GSM8K dev evaluation).</sub>
+<p align="center">
+  <sub>PruneQuest Studio running locally — hardware status, compression KPIs, and recent experiments from the verified <code>Qwen/Qwen2.5-Math-1.5B-Instruct</code> JIPO sweep (512-sample GSM8K dev split).</sub>
+</p>
 
 ## Installation
 
