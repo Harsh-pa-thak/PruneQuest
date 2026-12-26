@@ -1018,6 +1018,56 @@ def export(
             raise typer.Exit(1)
 
 
+@app.command(name="recover")
+def recover_cmd(
+    checkpoint: str = typer.Option(..., "--checkpoint", help="Path to a pruned Hugging Face checkpoint directory"),
+    output: str = typer.Option(..., "--output", "-o", help="Final recovered checkpoint directory (new or empty)"),
+    teacher: Optional[str] = typer.Option(None, "--teacher", help="Teacher model path or Hugging Face ID; required for distillation"),
+    dataset: Optional[str] = typer.Option(None, "--dataset", help="Training dataset path or ID; split-aware sources use train"),
+    benchmark: Optional[str] = typer.Option(None, "--benchmark", help="Recovery benchmark, or evaluation benchmark when --dataset is supplied"),
+    method: str = typer.Option("lora", "--method", help="Recovery method: lora | distillation"),
+    steps: int = typer.Option(20, "--steps", min=1, help="Maximum recovery training steps"),
+    lr: float = typer.Option(2e-4, "--lr", min=0, help="Positive learning rate"),
+    lora_r: int = typer.Option(8, "--lora-r", min=1, help="LoRA rank"),
+    lora_alpha: int = typer.Option(16, "--lora-alpha", min=1, help="LoRA alpha"),
+    distill_temperature: float = typer.Option(2.0, "--distill-temperature", min=0, help="Positive teacher distillation temperature"),
+    device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda:N"),
+    eval_retention: bool = typer.Option(False, "--eval-retention", help="Evaluate on benchmark dev data; compare with a compatible saved baseline"),
+):
+    """Fine-tune or distill an existing checkpoint without running pruning search."""
+    from prunequest.recovery import RecoveryConfig
+    from prunequest.recovery.standalone import recover_checkpoint
+    from prunequest.exceptions import PruneQuestError
+
+    try:
+        config = RecoveryConfig(
+            enabled=True, method=method, max_steps=steps, learning_rate=lr,
+            lora_r=lora_r, lora_alpha=lora_alpha, distill_temperature=distill_temperature,
+        )
+        summary = recover_checkpoint(
+            checkpoint, output, config, teacher=teacher, dataset=dataset, benchmark=benchmark,
+            device=device, eval_retention=eval_retention, console=console,
+        )
+    except (ValueError, OSError, RuntimeError, PruneQuestError) as exc:
+        console.print(f"Recovery failed: {exc}", markup=False)
+        raise typer.Exit(1) from exc
+
+    table = Table(title="Recovery complete")
+    table.add_column("Property", style="cyan")
+    table.add_column("Value")
+    table.add_row("Checkpoint", summary["output"])
+    table.add_row("Method / backend", f"{summary['method']} / {summary['training_backend']}")
+    table.add_row("Steps completed", str(summary["steps_completed"]))
+    table.add_row("Loss (first / last step)", f"{summary['initial_loss']:.4f} / {summary['final_loss']:.4f}")
+    table.add_row("LoRA merged", str(summary["merged"]))
+    if summary["evaluation"]:
+        evaluation = summary["evaluation"]
+        table.add_row(evaluation["metric"], f"{evaluation['score']:.4f}")
+        retention = evaluation["retention_pct"]
+        table.add_row("Retention", f"{retention:.2f}%" if retention is not None else "Unavailable (see provenance)")
+    console.print(table)
+
+
 @app.command(name="frontier")
 def frontier_cmd(
     run_dir: str = typer.Argument(..., help="Path to optimization run directory"),
