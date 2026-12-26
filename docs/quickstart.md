@@ -40,6 +40,56 @@ prunequest optimize Qwen/Qwen2.5-0.5B-Instruct --benchmark gsm8k --retain 0.98 -
 
 Optimization evaluates model candidates and may create large checkpoints and run artifacts. Inspect the CLI help and the resolved configuration/output before committing compute or disk resources. Run artifacts are local and should generally not be committed.
 
+## Standalone recovery
+
+Fine-tune an existing pruned Hugging Face checkpoint without running another pruning search:
+
+```bash
+python -m pip install -e '.[recovery]'
+prunequest recover --checkpoint ./pruned --output ./recovered \
+  --benchmark gsm8k --method lora --steps 20 --lr 0.0002 \
+  --lora-r 8 --lora-alpha 16 --device auto
+```
+
+The command exports the full recovered model and tokenizer directly to `--output`,
+which must be new or empty and must not overlap the source checkpoint. LoRA adapters
+are merged before export. Both metadata JSON files preserve the source metadata and
+record the recovery configuration, data selection, losses, actual steps, and merge status.
+LoRA fails clearly if PEFT or matching projection modules are unavailable.
+
+For teacher logit distillation, use compatible teacher/student tokenizers and output
+vocabularies. The existing trainer uses LoRA when PEFT and matching modules are
+available; otherwise distillation trains full model weights. The command reports and
+records the effective backend. Both models must fit the selected CPU/CUDA device
+with training activations and optimizer state; automatic device sharding is not supported.
+
+```bash
+prunequest recover --checkpoint ./pruned --output ./distilled \
+  --dataset ./training.jsonl --method distillation --teacher original/model \
+  --distill-temperature 3.0 --steps 20 --device cpu
+```
+
+Provide `--dataset`, `--benchmark`, or both. With a benchmark alone, recovery uses
+`recovery_reserved`, falling back to `calibration`. LM-Eval tasks cannot supply
+training rows: provide a separate dataset to use them for optional evaluation.
+Custom datasets use existing automatic input/target detection (for example,
+`question` and `answer`) and require unambiguous fields. Local JSON/JSONL, CSV,
+Parquet and Hugging Face sources use a deterministic pool of up to 128 valid unique
+training examples. Split-aware sources must have `train`; a flat file is treated as
+user-supplied training data. Dev/test splits are never an automatic training fallback.
+
+Add `--eval-retention --benchmark gsm8k` to score the recovered model on development
+data. When the input remains in its pruning run's `best/` or `checkpoints/<name>/`
+layout, the saved configuration restores the benchmark seed, partition settings,
+sample limit and generation budget. A positive original baseline and a compatible
+benchmark/metric are required to calculate retention. Later recovery exports retain
+that original baseline protocol even when moved out of the run. Detached checkpoints
+without a recorded protocol, or incomplete baseline records, still produce an
+evaluation score with retention marked unavailable in the output and provenance.
+Training/evaluation overlap detected in
+native benchmark samples is rejected. Users supplying external training files remain
+responsible for keeping them independent of held-out evaluation data.
+
 ## Other workflows
 
 ```bash

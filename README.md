@@ -136,6 +136,30 @@ prunequest flap optimize --config configs/qwen_math_flap.yaml --batch-size 32
 prunequest block run --model Qwen/Qwen2.5-Math-1.5B-Instruct --benchmark gsm8k --retain 0.99 --max-iterations 3
 ```
 
+### Recover an existing pruned checkpoint
+
+Run recovery independently of pruning search. LoRA requires the existing recovery extra:
+
+```bash
+pip install "prunequest[recovery] @ git+https://github.com/kaushikharsh99/PruneQuest.git"
+prunequest recover --checkpoint ./pruned --output ./recovered \
+  --benchmark gsm8k --method lora --steps 20 --lr 0.0002 --lora-r 8 --lora-alpha 16
+
+# Teacher logit distillation, using a separate training dataset
+prunequest recover --checkpoint ./pruned --output ./distilled \
+  --dataset ./training.jsonl --method distillation --teacher original/model \
+  --distill-temperature 2.0 --steps 20 --device cpu
+```
+
+`--output` is the final Hugging Face checkpoint directory and must be new or empty.
+It contains model weights, tokenizer files, `provenance.json`, and `prunequest_metadata.json`.
+Use `--eval-retention --benchmark gsm8k` to evaluate after recovery. Retention is
+reported only when the checkpoint provenance or its associated pruning run provides
+a comparable saved baseline and evaluation configuration; otherwise the benchmark
+score and reason for unavailable retention are recorded. See the
+[recovery quickstart](docs/quickstart.md#standalone-recovery)
+for data selection and distillation behavior.
+
 ### Python API
 
 ```python
