@@ -23,9 +23,9 @@ class StrategyResolver:
     pruning when verified, or falls back to compatible single-method pruning.
     """
 
-    FLAP_SUPPORTED_TYPES = {"qwen2", "qwen2.5", "llama", "llama2", "llama3", "mistral"}
+    FLAP_SUPPORTED_TYPES = {"qwen2", "qwen2.5", "qwen3", "llama", "llama2", "llama3", "mistral"}
     BLOCK_SUPPORTED_TYPES = {
-        "qwen2", "qwen2.5", "llama", "llama2", "llama3", "mistral",
+        "qwen2", "qwen2.5", "qwen3", "llama", "llama2", "llama3", "mistral",
         "gemma", "gemma2", "phi", "phi3",
     }
 
@@ -50,7 +50,7 @@ class StrategyResolver:
         if desc.is_moe:
             raise ValueError(
                 f"Model '{model_id_or_path}' is a Mixture-of-Experts (MoE) architecture ({desc.model_type}). "
-                "Structured weight pruning is only supported on dense decoder models (Qwen2, Llama, Mistral)."
+                "Structured weight pruning is only supported on dense decoder models."
             )
         if desc.quantization_type is not None:
             raise ValueError(
@@ -71,13 +71,17 @@ class StrategyResolver:
         model_type = desc.model_type.lower()
         supports_flap = model_type in cls.FLAP_SUPPORTED_TYPES
         supports_block = model_type in cls.BLOCK_SUPPORTED_TYPES
+        support_label = (
+            "experimental" if report.capability_level == CapabilityLevel.LEVEL_2_EXPERIMENTAL_PRUNING
+            else "verified"
+        )
 
         # 2. Strategy Resolution
         if requested_strategy == PruningStrategy.AUTO:
             if supports_flap and supports_block:
                 return (
                     PruningStrategy.JOINT,
-                    f"Selected Joint Optimization (JIPO): Model '{desc.model_type}' has verified "
+                    f"Selected Joint Optimization (JIPO): Model '{desc.model_type}' has {support_label} "
                     "support for both SwiGLU MLP width pruning and Transformer depth pruning.",
                     report,
                 )
@@ -98,7 +102,7 @@ class StrategyResolver:
                 raise ValueError(
                     f"Model architecture '{desc.model_type}' is not supported for automated pruning.\n"
                     "Verified model families: Qwen2/2.5, Llama 2/3, Mistral.\n"
-                    "Experimental families: Gemma, Phi."
+                    "Experimental families: Qwen3 dense, Gemma, Phi."
                 )
 
         elif requested_strategy == PruningStrategy.JOINT:
@@ -109,7 +113,7 @@ class StrategyResolver:
                 )
             return (
                 PruningStrategy.JOINT,
-                f"User requested Joint optimization: Verified support for '{desc.model_type}'.",
+                f"User requested Joint optimization: {support_label.capitalize()} support for '{desc.model_type}'.",
                 report,
             )
 
@@ -121,7 +125,7 @@ class StrategyResolver:
                 )
             return (
                 PruningStrategy.FLAP,
-                f"User requested FLAP width pruning: Verified support for '{desc.model_type}'.",
+                f"User requested FLAP width pruning: {support_label.capitalize()} support for '{desc.model_type}'.",
                 report,
             )
 
@@ -133,7 +137,7 @@ class StrategyResolver:
                 )
             return (
                 PruningStrategy.BLOCK,
-                f"User requested Block Influence depth pruning: Verified support for '{desc.model_type}'.",
+                f"User requested Block Influence depth pruning: {support_label.capitalize()} support for '{desc.model_type}'.",
                 report,
             )
 

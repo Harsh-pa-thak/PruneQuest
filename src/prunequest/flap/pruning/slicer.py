@@ -83,6 +83,11 @@ class MLPSlicer:
         When apply_bias_compensation is True and means are provided, applies FLAP bias
         compensation to down_proj before slicing and sets model.config.mlp_bias = True.
         """
+        if getattr(model.config, "model_type", None) == "qwen3" and apply_bias_compensation:
+            raise ValueError(
+                "Qwen3 dense MLP bias compensation is unsupported: native checkpoints cannot reload "
+                "added MLP biases. Use compensation='none'."
+            )
         if hasattr(model, "model") and hasattr(model.model, "layers"):
             layers = model.model.layers
         elif hasattr(model, "layers"):

@@ -449,6 +449,11 @@ class JointIncrementalOptimizer:
         - C2: Block-only
         - C3: FLAP-only
         """
+        if (
+            getattr(self.model.config, "model_type", None) == "qwen3"
+            and self.config.pruning.enable_attention_pruning
+        ):
+            raise ValueError("Qwen3 dense Level 2 support excludes attention-head pruning; disable enable_attention_pruning.")
         self._refresh_profiles()
         layers = JointStateManager.get_layers(self.model)
         num_layers = len(layers)
