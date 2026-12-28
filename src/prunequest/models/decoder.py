@@ -163,7 +163,15 @@ class DecoderStackAdapter(BaseModelAdapter):
             raise ModelAdapterError("Model is not loaded.")
 
         os.makedirs(output_dir, exist_ok=True)
-        self.model.save_pretrained(output_dir, safe_serialization=True)
+        # HF saving annotates the live config; keep rollback state unchanged.
+        serialization_config = {
+            key: value for key, value in self.model.config.__dict__.items()
+            if key in ("architectures", "torch_dtype", "dtype", "_attn_implementation_autoset")
+        }
+        try:
+            self.model.save_pretrained(output_dir, safe_serialization=True)
+        finally:
+            self.model.config.__dict__.update(serialization_config)
         if self.tokenizer is not None:
             self.tokenizer.save_pretrained(output_dir)
         return output_dir
