@@ -35,7 +35,7 @@ Direct subcommands (`prunequest block run`, `prunequest flap optimize`, `prunequ
 
 - **Strategy resolution** (`strategy.py`, `StrategyResolver`):
   - Rejects MoE (`desc.is_moe`), pre-quantized (`desc.quantization_type is not None`), multimodal (`desc.is_multimodal`), and `LEVEL_0_UNSUPPORTED` unknown architectures up front.
-  - `FLAP_SUPPORTED_TYPES`: `{"qwen2", "qwen2.5", "llama", "llama2", "llama3", "mistral"}`.
+  - `FLAP_SUPPORTED_TYPES`: `{"qwen2", "qwen2.5", "qwen3", "llama", "llama2", "llama3", "mistral"}`. Qwen3 dense is Level 2 Experimental.
   - `BLOCK_SUPPORTED_TYPES`: `FLAP_SUPPORTED_TYPES | {"gemma", "gemma2", "phi", "phi3"}`.
   - When `requested_strategy == AUTO`, selects `JOINT` if both FLAP and Block are supported, else `BLOCK`, else `FLAP`.
 - **Preflight memory estimation** (`preflight.py`): Builds the model architecture on PyTorch's `meta` device from its Transformers config (zero weight downloads), counts unique parameters once (respecting tied embeddings), estimates `bfloat16` weights at 2 bytes/param, and checks working memory and disk headroom.
@@ -52,7 +52,7 @@ Direct subcommands (`prunequest block run`, `prunequest flap optimize`, `prunequ
 
 ## 3. FLAP width pruning (`src/prunequest/flap/`)
 
-1. Self-contained pipeline with its own adapter registry (`flap/models/`), config (`flap/config.py`), and CLI (`flap/cli.py`).
+1. Self-contained pipeline using the core adapter registry (re-exported from `flap/models/registry.py`), an independent MLP architecture inspector, config (`flap/config.py`), and CLI (`flap/cli.py`).
 2. Collects token-level activation statistics with forward hooks (`flap/calibration/`), computes FLAP importance scores (`wifv` / `wifn` in `metrics.py`), standardizes scores across layers (`standardization.py`), allocates channel removals (`allocation.py`), and applies optional bias compensation (`compensation.py`).
 3. Physically slices SwiGLU MLP intermediate projections (`flap/pruning/`).
 4. Screens with proxy loss before evaluating full acceptance on `evaluation.benchmark`'s `dev` split (requires a higher-is-better metric).

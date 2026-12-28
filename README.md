@@ -217,11 +217,18 @@ flowchart LR
 | Family | Adapter Location | Core Block | FLAP / JIPO | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | Qwen 2 / 2.5 | `models/qwen2.py` | Verified | Verified | Also tested on 6 GB VRAM RTX 3050 |
+| Qwen 3 dense (`qwen3`) | `models/qwen3.py` | Level 2 Experimental | Level 2 Experimental | CPU synthetic depth/MLP pruning, cached decoding, rollback, and checkpoint reload; Transformers ≥ 4.51.0 |
 | Llama 2 / 3 / 3.1 / 3.2 | `models/llama.py` | Verified | Verified | Repo access may require HF auth |
 | Mistral / Zephyr | `models/mistral.py` | Verified | Verified | Standard dense decoder |
 | Gemma / Gemma-2 | `models/gemma.py` | Experimental | — | Norm sync experimental |
 | Phi-2 / Phi-3 / 3.5 | `models/phi.py` | Experimental | — | Partial rotary / fused projections |
 | MoE / Multimodal / Quantized | Discovery only | Rejected | Rejected | Pre-flight rejects structural pruning |
+
+Qwen3 support covers dense decoder models only. Qwen3-MoE remains evaluation-only
+and is rejected for pruning; hybrid variants and attention-head pruning are outside
+this support claim. Use uniform MLP allocation and `compensation: none`: native
+Qwen3 checkpoints cannot reload added MLP biases. Real-checkpoint and GPU validation
+have not established Level 3 support.
 
 Empirical **JIPO sweep** on `Qwen/Qwen2.5-Math-1.5B-Instruct` (RTX 3050 Laptop 6 GB VRAM, 512-sample GSM8K dev split, ≥ 95.0% retention constraint):
 
