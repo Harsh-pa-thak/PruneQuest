@@ -39,7 +39,7 @@ class ArchitectureInspector:
         intermediate_size = getattr(config, "intermediate_size", 0)
 
         # Standard SwiGLU architectures: Qwen2, Llama, Mistral
-        if model_type in ["qwen2", "qwen2_moe", "llama", "mistral"]:
+        if model_type in ["qwen2", "llama", "mistral"]:
             return MLPArchitectureInfo(
                 model_type=model_type,
                 num_layers=num_layers,

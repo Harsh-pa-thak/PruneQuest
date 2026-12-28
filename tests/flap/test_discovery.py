@@ -1,8 +1,13 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+import pytest
+from prunequest.exceptions import ModelAdapterError
 from prunequest.flap.models.discovery import ArchitectureInspector, MLPArchitectureInfo
 from prunequest.flap.models.registry import ModelRegistry
 from prunequest.flap.models.qwen import Qwen2MLPAdapter
 from prunequest.flap.models.llama import LlamaMLPAdapter
+from prunequest.models.gemma import GemmaAdapter
+from prunequest.models.mistral import MistralAdapter
 
 
 def test_inspect_qwen2():
@@ -56,3 +61,34 @@ def test_model_registry():
     with patch("transformers.AutoConfig.from_pretrained", return_value=mock_config):
         cls = ModelRegistry.resolve_adapter_class("meta-llama/Llama-2-7b-hf")
         assert cls == LlamaMLPAdapter
+
+
+@pytest.mark.parametrize("model_type,adapter_cls", [
+    ("qwen2", Qwen2MLPAdapter),
+    ("llama", LlamaMLPAdapter),
+    ("mistral", MistralAdapter),
+    ("gemma", GemmaAdapter),
+    ("gemma2", GemmaAdapter),
+])
+def test_supported_families_resolve_and_create(model_type, adapter_cls):
+    config = SimpleNamespace(
+        model_type=model_type, architectures=[], num_hidden_layers=2,
+        hidden_size=8, intermediate_size=16,
+    )
+    with patch("transformers.AutoConfig.from_pretrained", return_value=config):
+        assert ArchitectureInspector.inspect("org/model").is_supported is True
+        assert ModelRegistry.resolve_adapter_class("org/model") is adapter_cls
+        assert isinstance(ModelRegistry.create_adapter("org/model", device="cpu"), adapter_cls)
+
+
+def test_qwen2_moe_is_unsupported():
+    config = SimpleNamespace(
+        model_type="qwen2_moe", architectures=["Qwen2MoeForCausalLM"],
+        num_hidden_layers=2, hidden_size=8, intermediate_size=16,
+    )
+    with patch("transformers.AutoConfig.from_pretrained", return_value=config):
+        assert ArchitectureInspector.inspect("org/qwen2-moe").is_supported is False
+        with pytest.raises(ModelAdapterError, match="unsupported or non-prunable"):
+            ModelRegistry.resolve_adapter_class("org/qwen2-moe")
+        with pytest.raises(ModelAdapterError, match="unsupported or non-prunable"):
+            ModelRegistry.create_adapter("org/qwen2-moe", device="cpu")
