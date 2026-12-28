@@ -25,14 +25,18 @@ class DecoderStackAdapter(BaseModelAdapter):
         device: str = "cuda:0",
         torch_dtype: str = "bfloat16",
         family_name: str = "GenericDecoder",
+        trust_remote_code: bool = False,
     ):
-        super().__init__(model_id_or_path=model_id_or_path, device=device, torch_dtype=torch_dtype)
+        super().__init__(
+            model_id_or_path=model_id_or_path, device=device, torch_dtype=torch_dtype,
+            trust_remote_code=trust_remote_code,
+        )
         self.family_name = family_name
 
     def load(self) -> Tuple[PreTrainedModel, PreTrainedTokenizer]:
         clean_gpu_memory(self.device)
         try:
-            self.tokenizer = AutoTokenizer.from_pretrained(self.model_id, trust_remote_code=False)
+            self.tokenizer = AutoTokenizer.from_pretrained(self.model_id, trust_remote_code=self.trust_remote_code)
             if self.tokenizer.pad_token is None:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
 
@@ -40,7 +44,7 @@ class DecoderStackAdapter(BaseModelAdapter):
                 self.model_id,
                 torch_dtype=self.torch_dtype,
                 device_map=self.device if torch.cuda.is_available() else None,
-                trust_remote_code=False,
+                trust_remote_code=self.trust_remote_code,
             )
             self.model.eval()
             return self.model, self.tokenizer

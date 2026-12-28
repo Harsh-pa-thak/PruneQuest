@@ -42,8 +42,12 @@ class BaseModelAdapter(ABC):
     validation, and serialization across diverse LLM families.
     """
 
-    def __init__(self, model_id_or_path: str, device: str = "cuda:0", torch_dtype: str = "bfloat16"):
+    def __init__(
+        self, model_id_or_path: str, device: str = "cuda:0", torch_dtype: str = "bfloat16",
+        trust_remote_code: bool = False,
+    ):
         self.model_id = model_id_or_path
+        self.trust_remote_code = trust_remote_code
         self.device = device if torch.cuda.is_available() else "cpu"
         self.torch_dtype = getattr(torch, torch_dtype) if hasattr(torch, torch_dtype) else torch.bfloat16
         self.model: Optional[PreTrainedModel] = None
@@ -51,7 +55,7 @@ class BaseModelAdapter(ABC):
 
     def inspect(self) -> ModelInspectionReport:
         """Inspect model architecture metadata without requiring full weight loading."""
-        return ModelInspector.inspect(self.model_id)
+        return ModelInspector.inspect(self.model_id, trust_remote_code=self.trust_remote_code)
 
     @abstractmethod
     def load(self) -> Tuple[PreTrainedModel, PreTrainedTokenizer]:

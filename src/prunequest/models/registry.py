@@ -44,11 +44,12 @@ class ModelRegistry:
         model_id_or_path: str,
         device: str = "cuda:0",
         torch_dtype: str = "bfloat16",
+        trust_remote_code: bool = False,
     ) -> BaseModelAdapter:
         """
         Detect model architecture using ModelInspector and return initialized adapter instance.
         """
-        report = ModelInspector.inspect(model_id_or_path)
+        report = ModelInspector.inspect(model_id_or_path, trust_remote_code=trust_remote_code)
         desc = report.descriptor
 
         if (
@@ -113,6 +114,7 @@ class ModelRegistry:
             model_id_or_path=model_id_or_path,
             device=device,
             torch_dtype=torch_dtype,
+            trust_remote_code=trust_remote_code,
         )
 
     @classmethod
@@ -130,7 +132,9 @@ class ModelRegistry:
                 return cls._registry[model_type]
         except Exception:
             pass
-        return cls.get_adapter(model_id_or_path=model_id_or_path).__class__
+        return cls.get_adapter(
+            model_id_or_path=model_id_or_path, trust_remote_code=trust_remote_code,
+        ).__class__
 
     @classmethod
     def create_adapter(
@@ -145,4 +149,5 @@ class ModelRegistry:
             model_id_or_path=model_id_or_path,
             device=device,
             torch_dtype=torch_dtype,
+            trust_remote_code=trust_remote_code,
         )
