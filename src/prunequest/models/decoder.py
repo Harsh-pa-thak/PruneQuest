@@ -9,6 +9,7 @@ import os
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizer
 from prunequest.models.base import BaseModelAdapter, ModelMetadata
+from prunequest.models.structure import sync_sliding_attention
 from prunequest.reporting.metrics import clean_gpu_memory
 from prunequest.exceptions import ModelAdapterError
 
@@ -132,6 +133,7 @@ class DecoderStackAdapter(BaseModelAdapter):
             if hasattr(layer, "self_attn") and hasattr(layer.self_attn, "layer_idx"):
                 layer.self_attn.layer_idx = idx
 
+        sync_sliding_attention(self.model, layers)
         params_after = sum(p.numel() for p in self.model.parameters())
         return params_before, params_after
 

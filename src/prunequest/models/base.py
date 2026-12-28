@@ -10,6 +10,7 @@ import torch
 from transformers import PreTrainedModel, PreTrainedTokenizer
 from prunequest.reporting.metrics import clean_gpu_memory
 from prunequest.models.discovery import ModelInspector, ModelInspectionReport
+from prunequest.models.structure import sync_sliding_attention
 
 
 @dataclass
@@ -148,6 +149,7 @@ class BaseModelAdapter(ABC):
                         layer.layer_idx = idx
                     if hasattr(layer, "self_attn") and hasattr(layer.self_attn, "layer_idx"):
                         layer.self_attn.layer_idx = idx
+                sync_sliding_attention(self.model, layers)
         else:
             raise NotImplementedError(f"Ablation operation '{operation}' not supported by adapter.")
 

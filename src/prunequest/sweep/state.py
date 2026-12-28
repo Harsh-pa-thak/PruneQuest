@@ -11,6 +11,7 @@ from prunequest.flap.pruning.manager import PruningStateManager
 from prunequest.flap.pruning.slicer import MLPSlicer
 from prunequest.flap.pruning.attention_slicer import AttentionHeadSlicer, HeadAllocationPlan
 from prunequest.flap.allocation import AllocationPlan
+from prunequest.models.structure import sync_sliding_attention
 
 
 class JointStateManager:
@@ -77,6 +78,8 @@ class JointStateManager:
             if hasattr(layer, "self_attn") and hasattr(layer.self_attn, "layer_idx"):
                 layer.self_attn.layer_idx = idx
 
+        sync_sliding_attention(model, layers)
+
         # Restore MLP and attention weight matrices
         PruningStateManager.restore_mlp_weights(model, backup["mlp_backup"], active_channels=active_channels_ref)
         if "attn_backup" in backup:
@@ -110,6 +113,8 @@ class JointStateManager:
             layer.layer_idx = idx
             if hasattr(layer, "self_attn") and hasattr(layer.self_attn, "layer_idx"):
                 layer.self_attn.layer_idx = idx
+
+        sync_sliding_attention(model, layers)
 
         if active_channels is not None:
             new_active = {}

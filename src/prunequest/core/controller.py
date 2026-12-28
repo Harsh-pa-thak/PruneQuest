@@ -15,6 +15,7 @@ from prunequest.events import EventBus, EventCategory, EventPhase, check_cancell
 from prunequest.exceptions import BenchmarkError
 from prunequest.models.base import BaseModelAdapter
 from prunequest.models.registry import ModelRegistry
+from prunequest.models.structure import sync_sliding_attention
 from prunequest.benchmarks.base import BaseBenchmark, EvaluationResult
 from prunequest.benchmarks.registry import BenchmarkRegistry
 from prunequest.benchmarks.constraints import ConstraintSuite, MetricSpec
@@ -762,6 +763,7 @@ class SearchController:
                 layer.layer_idx = idx
             if hasattr(layer, "self_attn") and hasattr(layer.self_attn, "layer_idx"):
                 layer.self_attn.layer_idx = idx
+        sync_sliding_attention(self.adapter.model, layers)
 
     def _ensure_disk_space(self, min_free_gb: float = 4.0):
         try:
