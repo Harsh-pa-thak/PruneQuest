@@ -12,6 +12,7 @@ from prunequest.models.discovery import (
 )
 from prunequest.models.decoder import DecoderStackAdapter
 from prunequest.models.qwen2 import Qwen2Adapter
+from prunequest.models.qwen3 import Qwen3Adapter
 from prunequest.models.llama import LlamaAdapter
 from prunequest.models.mistral import MistralAdapter
 from prunequest.models.gemma import GemmaAdapter
@@ -28,6 +29,7 @@ __all__ = [
     "CapabilityLevel",
     "DecoderStackAdapter",
     "Qwen2Adapter",
+    "Qwen3Adapter",
     "LlamaAdapter",
     "MistralAdapter",
     "GemmaAdapter",

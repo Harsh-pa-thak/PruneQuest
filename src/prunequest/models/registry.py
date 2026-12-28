@@ -6,6 +6,7 @@ from typing import Dict, Type
 from prunequest.models.base import BaseModelAdapter
 from prunequest.models.discovery import ArchitectureClass, ModelInspector
 from prunequest.models.qwen2 import Qwen2Adapter
+from prunequest.models.qwen3 import Qwen3Adapter
 from prunequest.models.llama import LlamaAdapter
 from prunequest.models.mistral import MistralAdapter
 from prunequest.models.gemma import GemmaAdapter
@@ -21,6 +22,7 @@ class ModelRegistry:
 
     _registry: Dict[str, Type[BaseModelAdapter]] = {
         "qwen2": Qwen2Adapter,
+        "qwen3": Qwen3Adapter,
         "qwen": Qwen2Adapter,
         "llama": LlamaAdapter,
         "llama2": LlamaAdapter,
@@ -51,6 +53,14 @@ class ModelRegistry:
         """
         report = ModelInspector.inspect(model_id_or_path, trust_remote_code=trust_remote_code)
         desc = report.descriptor
+
+        # Qwen3 names also cover MoE and hybrid variants. An unreadable config
+        # must not select a dense adapter through the legacy name fallback.
+        if desc.architecture_class == ArchitectureClass.UNKNOWN and "qwen3" in model_id_or_path.lower():
+            raise ModelAdapterError(
+                f"Qwen3 pruning requires a successfully inspected dense qwen3 configuration. "
+                f"Inspection notes: {'; '.join(report.notes)}"
+            )
 
         if (
             desc.quantization_type is not None

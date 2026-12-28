@@ -62,10 +62,10 @@ class ModelInspector:
 
     # Mapping of known model types to families
     DENSE_DECODER_TYPES = {
-        "qwen2", "qwen2_moe", "llama", "mistral", "gemma", "gemma2",
+        "qwen2", "qwen3", "qwen2_moe", "llama", "mistral", "gemma", "gemma2",
         "phi", "phi3", "gpt_neox", "gpt2", "bloom", "falcon", "baichuan", "internlm2",
     }
-    MOE_TYPES = {"qwen2_moe", "mixtral", "dbrx", "deepseek_v2", "deepseek_v3", "jetmoe", "olmoe"}
+    MOE_TYPES = {"qwen2_moe", "qwen3_moe", "mixtral", "dbrx", "deepseek_v2", "deepseek_v3", "jetmoe", "olmoe"}
     ENCODER_DECODER_TYPES = {"t5", "bart", "pegasus", "marian", "mbart"}
     ENCODER_ONLY_TYPES = {"bert", "roberta", "deberta", "deberta-v2", "albert", "electra"}
     SSM_TYPES = {"mamba", "mamba2", "rwkv", "jamba"}
@@ -202,6 +202,11 @@ class ModelInspector:
                 supported_ops = ["layer_pruning", "block_influence_scoring", "mlp_width_pruning", "attention_head_pruning"]
                 adapter_name = "qwen2"
                 notes.append("Tier 1 verified structural layer pruning and GSM8K evaluation support.")
+            elif model_type == "qwen3":
+                capability = CapabilityLevel.LEVEL_2_EXPERIMENTAL_PRUNING
+                supported_ops = ["layer_pruning", "block_influence_scoring", "mlp_width_pruning"]
+                adapter_name = "qwen3"
+                notes.append("Qwen3 dense experimental depth and SwiGLU MLP width pruning; CPU synthetic validation only.")
             elif model_type in ("llama", "llama2", "llama3"):
                 capability = CapabilityLevel.LEVEL_3_VERIFIED_PRUNING
                 supported_ops = ["layer_pruning", "block_influence_scoring", "mlp_width_pruning", "attention_head_pruning"]
