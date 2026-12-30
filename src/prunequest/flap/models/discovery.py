@@ -4,6 +4,8 @@ Universal architecture inspection and adapter resolution for FLAP.
 
 from dataclasses import dataclass
 from transformers import AutoConfig
+from prunequest.exceptions import ModelAdapterError
+from prunequest.models.registry import ModelRegistry
 
 
 @dataclass
@@ -40,6 +42,14 @@ class ArchitectureInspector:
 
         # Standard dense SwiGLU architectures (MoE types deliberately excluded).
         if model_type in ["qwen2", "qwen3", "llama", "mistral"]:
+            is_supported = True
+            description = f"SwiGLU gated MLP architecture ({model_type.upper()}) with {num_layers} layers."
+            if model_type == "qwen3":
+                try:
+                    ModelRegistry.get_adapter(model_id_or_path, trust_remote_code=trust_remote_code)
+                except ModelAdapterError as exc:
+                    is_supported = False
+                    description += f" Pruning unavailable: {exc}"
             return MLPArchitectureInfo(
                 model_type=model_type,
                 num_layers=num_layers,
@@ -50,8 +60,8 @@ class ArchitectureInspector:
                 up_proj_name="up_proj",
                 down_proj_name="down_proj",
                 has_down_proj_bias=False,
-                is_supported=True,
-                description=f"SwiGLU gated MLP architecture ({model_type.upper()}) with {num_layers} layers.",
+                is_supported=is_supported,
+                description=description,
             )
 
         # Gemma / Gemma-2

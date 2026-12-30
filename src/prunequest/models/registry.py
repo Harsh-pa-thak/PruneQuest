@@ -138,7 +138,9 @@ class ModelRegistry:
             from transformers import AutoConfig
             cfg = AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=trust_remote_code)
             model_type = str(getattr(cfg, "model_type", "")).lower()
-            if model_type in cls._registry:
+            # Qwen3 may still be quantized or have expert modules. Reuse
+            # get_adapter's eligibility guards rather than the type-only shortcut.
+            if model_type in cls._registry and model_type != "qwen3":
                 return cls._registry[model_type]
         except Exception:
             pass
